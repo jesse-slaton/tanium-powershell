@@ -1,4 +1,38 @@
 #Requires -Version 5.1
+
+<#
+.SYNOPSIS
+    Reports the endpoint's own public IPv4 geolocation.
+
+.DESCRIPTION
+    When run as a Tanium sensor (not dot-sourced), queries the ip-api.com JSON
+    geolocation service for the endpoint's own public address and writes one
+    pipe-delimited row:
+
+        <query>|<country>|<regionName>|<city>|<isp>
+
+    On a failed or refused lookup (no network, an HTTP error, a timeout, an empty or
+    malformed response, or a status field that is not the string 'success') it writes one
+    error row "Error|<reason>" and exits 1; on success it exits 0.
+
+    Dot-sourcing this file makes no request: it only defines the Get-GeoIP function, which
+    resolves the supplied address(es) on demand. See the function's own help for its
+    parameters, output and error handling.
+
+.OUTPUTS
+    One pipe-delimited row: <query>|<country>|<regionName>|<city>|<isp>. On failure, one
+    "Error|<reason>" row.
+
+.NOTES
+    Read-only: this sensor only reads a remote web service and writes its result to the
+    success stream; it never changes endpoint state. Requires outbound network access to
+    the ip-api.com JSON geolocation service (http://ip-api.com/json/), an external
+    third-party service, over plain HTTP. No API key is used. Needs Invoke-RestMethod
+    (Windows PowerShell 5.1 or later, or PowerShell 7). No admin rights needed.
+
+    Imported from jesse-slaton/powershell-utilities at 00676387f42413dc85c8b373791a0364358f6820, from Scripts/Network/GetGeoIP-Sensor.ps1.
+#>
+
 Set-StrictMode -Version 3.0
 
 function Get-GeoIP {
@@ -19,9 +53,10 @@ function Get-GeoIP {
     returns one error row for that address: an object with an IPAddress property naming
     the address and an Error property naming the reason. The lookup fails when the
     request errors (no network, an HTTP error, or a timeout), when the response is
-    empty, when it is not the expected JSON object, or when its status field is not
-    'success' (the service reports a refusal, such as a private or reserved address,
-    with status 'fail' and a message). A run is therefore never an empty result.
+    empty, when it is not the expected JSON object, or when its status field is not the
+    string 'success' (the service reports a refusal, such as a private or reserved
+    address, with status 'fail' and a message). A run is therefore never an empty
+    result.
 
     .PARAMETER IPAddress
     One or more whole dotted IPv4 addresses. Each octet is a whole number 0 to 255 with
@@ -39,8 +74,9 @@ function Get-GeoIP {
     Get-GeoIP -IPAddress $IP
 
     .NOTES
-    This file only defines the Get-GeoIP function; dot-source it before calling it. The
-    function never changes endpoint state, so it is a read-only lookup.
+    Dot-source this file before calling Get-GeoIP; executing the file instead runs the
+    sensor entrypoint that reports the endpoint's own geolocation. The function never
+    changes endpoint state, so it is a read-only lookup.
 
     Requires outbound network access to the ip-api.com JSON geolocation web service
     (http://ip-api.com/json/<IP>), an external third-party service: every address
@@ -54,8 +90,6 @@ function Get-GeoIP {
     that address, then the next address is looked up. The error row is an object with an
     IPAddress property and an Error property, so a run that fails every lookup still
     returns rows, never nothing.
-
-    Imported from jesse-slaton/powershell-utilities at 00676387f42413dc85c8b373791a0364358f6820, from Scripts/Network/GetGeoIP-Sensor.ps1.
     #>
     [CmdletBinding()]
     param(
@@ -124,5 +158,30 @@ function Get-GeoIP {
     }
     end {
         Write-Progress -Activity 'Resolving IP addresses' -Completed
+    }
+}
+
+# Tanium-facing entrypoint: runs only when the file is executed, not dot-sourced.
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        # No query string means ip-api.com reports the caller's own public address.
+        $response = Invoke-RestMethod -Uri 'http://ip-api.com/json/' -TimeoutSec 10 -ErrorAction Stop
+
+        if ($null -eq $response) {
+            throw 'empty response body'
+        }
+        if ($response -isnot [pscustomobject]) {
+            throw "unexpected response type '$($response.GetType().Name)'"
+        }
+        if (-not ($response.status -is [string] -and $response.status -eq 'success')) {
+            throw 'status is not success'
+        }
+
+        Write-Output "$($response.query)|$($response.country)|$($response.regionName)|$($response.city)|$($response.isp)"
+        exit 0
+    }
+    catch {
+        Write-Output "Error|$($_.Exception.Message)"
+        exit 1
     }
 }

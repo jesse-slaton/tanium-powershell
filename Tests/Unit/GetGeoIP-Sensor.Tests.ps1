@@ -152,3 +152,24 @@ Describe 'Get-GeoIP help examples' {
         @($unknown) | Should -BeNullOrEmpty
     }
 }
+
+Describe 'GetGeoIP-Sensor.ps1 entrypoint' {
+    It 'has a dot-source-guarded top-level entrypoint that emits a row and a defined exit code' {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
+
+        # The entrypoint is a top-level if statement (outside the function body), so
+        # Get-ScriptFunctionDefinition never extracts it and the function tests never run it.
+        $entrypoints = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.IfStatementAst] })
+        $entrypoints.Count | Should -Be 1
+
+        $entrypointText = $entrypoints[0].Extent.Text
+        # Guarded so dot-sourcing only defines the function and makes no request.
+        $entrypointText | Should -Match '\$MyInvocation\.InvocationName'
+        # Emits one pipe-delimited row and a defined exit code.
+        $entrypointText | Should -Match '\|'
+        $entrypointText | Should -Match 'exit 0'
+        $entrypointText | Should -Match 'exit 1'
+    }
+}
