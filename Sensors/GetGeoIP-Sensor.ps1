@@ -86,9 +86,11 @@ function Get-GeoIP {
                 if ($response -isnot [pscustomobject]) {
                     throw "unexpected response type '$($response.GetType().Name)'"
                 }
-                if ($response.status -ne 'success') {
+                if (-not ($response.status -is [string] -and $response.status -eq 'success')) {
                     $message = if ($response.PSObject.Properties.Name -contains 'message') { $response.message } else { $null }
-                    if ([string]::IsNullOrWhiteSpace($message)) { $message = "status '$($response.status)'" }
+                    if ([string]::IsNullOrWhiteSpace($message)) {
+                        $message = if ($response.status -is [string]) { "status '$($response.status)'" } else { 'status is not a string' }
+                    }
                     throw $message
                 }
 

@@ -286,9 +286,13 @@ Describe 'Get-ScriptFunctionDefinition' {
     It 'defines a top-level function and runs no top-level or parameter-default code' {
         $topMarker = Join-Path $script:Root 'top.marker'
         $paramMarker = Join-Path $script:Root 'param.marker'
+        # Double any single quotes so an apostrophe in the TestDrive path cannot break the
+        # single-quoted literals in the fixture.
+        $topQuoted = $topMarker.Replace("'", "''")
+        $paramQuoted = $paramMarker.Replace("'", "''")
         $content = @"
-param([string]`$Marker = (Set-Content -LiteralPath '$paramMarker' -Value 'ran'))
-Set-Content -LiteralPath '$topMarker' -Value 'ran'
+param([string]`$Marker = (Set-Content -LiteralPath '$paramQuoted' -Value 'ran'))
+Set-Content -LiteralPath '$topQuoted' -Value 'ran'
 function Get-Thing { 'thing' }
 "@
         $path = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1' -Content $content

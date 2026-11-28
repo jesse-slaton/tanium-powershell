@@ -16,6 +16,8 @@
     Pester 5.
 #>
 
+Set-StrictMode -Version 3.0
+
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 
 function Get-RepoRoot {
@@ -360,7 +362,8 @@ function Get-ScriptFunctionDefinition {
     .EXAMPLE
         BeforeAll {
             Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestHelpers.psm1') -Force
-            . (Get-ScriptFunctionDefinition -Path (Resolve-ScriptUnderTest -Name $PSCommandPath))
+            $target = Resolve-ScriptUnderTest -Name $PSCommandPath
+            . (Get-ScriptFunctionDefinition -Path $target.Path)
         }
 
     .NOTES
@@ -453,7 +456,8 @@ function Register-CommandStub {
         BeforeAll {
             Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestHelpers.psm1') -Force
             Register-CommandStub -Name Get-CimInstance -Parameter ClassName, Filter, ComputerName
-            . (Get-ScriptFunctionDefinition -Path (Resolve-ScriptUnderTest -Name $PSCommandPath))
+            $target = Resolve-ScriptUnderTest -Name $PSCommandPath
+            . (Get-ScriptFunctionDefinition -Path $target.Path)
         }
 
         It 'reads the adapters' {

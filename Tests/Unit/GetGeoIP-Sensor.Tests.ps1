@@ -113,6 +113,14 @@ Describe 'Get-GeoIP' {
         $result.Error | Should -Be 'reserved range'
     }
 
+    It 'returns a defined error row when the status field is not a string' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ status = @() } }
+        $result = Get-GeoIP -IPAddress '8.8.8.8' -WarningAction SilentlyContinue
+        @($result).Count | Should -Be 1
+        $result.IPAddress | Should -Be '8.8.8.8'
+        $result.Error | Should -Be 'status is not a string'
+    }
+
     It 'makes one bounded attempt per address and never sleeps' {
         Mock Start-Sleep { }
         $null = Get-GeoIP -IPAddress '8.8.8.8', '1.1.1.1'
