@@ -1,13 +1,19 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Shared helpers for the Pester suite. Nothing here runs a script under test.
+    Shared helpers for the Pester suite. None of them executes a script under test.
 
 .DESCRIPTION
     Scripts under Admin/, Packages/, Sensors/, Deploy-Packages/ and Modules/ change the
-    machine that runs them, so a test must never dot-source or invoke one. These helpers
-    find a script by name and check it with the PowerShell parser, which reads the text and
-    runs none of it. Requires Pester 5.
+    machine that runs them, so a test must never dot-source or invoke a script's top-level
+    code. These helpers only read script text: they find a script by name and check it with
+    the PowerShell parser, which reads the text and runs none of it, or they build a script
+    block from a script's top-level function definitions (Get-ScriptFunctionDefinition).
+    Dot-sourcing that block defines the functions but runs no top-level statement, no
+    parameter default and no script body, so no endpoint state is changed. The
+    Register-CommandStub and Remove-CommandStub helpers define and remove test stubs for
+    commands that do not exist on the host; they never touch a script under test. Requires
+    Pester 5.
 #>
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -221,14 +227,20 @@ function Get-Utf16ByteOrderMark {
 function Resolve-ScriptUnderTest {
     <#
     .SYNOPSIS
-        Maps a test file name to the script it covers, anywhere under Sensors/, Packages/,
-        Admin/, Deploy-Packages/ or Modules/.
+        Maps a test file name to the script it covers, searching the repository for a
+        matching .ps1 or .psm1 file.
 
     .DESCRIPTION
         Strips '.Tests.ps1' (or a '.ps1'/'.psm1' extension) from the test file name and finds
-        the one tracked script whose file name (without extension) matches, searching the whole
-        repository and skipping Tests/ and .git/ folders and *.Tests.ps1 files. It never runs
-        the script. Use -Category to disambiguate when two scripts share a base name.
+        the one tracked script whose file name (without extension) matches. Only .ps1 and
+        .psm1 files are candidates, so a sibling Foo.md never makes a match ambiguous. Files
+        under a Tests folder, under .git, and any *.Tests.ps1 file are never candidates. It
+        never runs the script.
+
+        Returns an object with Status (Found, NotFound, Ambiguous or Error; Error means part
+        of the tree could not be read, so the result cannot be trusted), Name (the base
+        name), Path (the full path when Found, otherwise $null), Matches (repo-relative paths
+        of every match) and Message (a sentence fit for a test failure).
 
     .PARAMETER Name
         A test file path or name (Foo.Tests.ps1), or a bare script name (Foo).
@@ -237,47 +249,86 @@ function Resolve-ScriptUnderTest {
         Repository-relative folder that holds the script, such as 'Sensors' or
         'Packages/System'. Use it when more than one tracked script has the same base name.
 
-    .EXAMPLE
-        $scriptPath = Resolve-ScriptUnderTest -Name $PSCommandPath
+    .PARAMETER Root
+        Folder to search. Defaults to the repository root; tests pass a TestDrive folder.
 
     .EXAMPLE
-        $scriptPath = Resolve-ScriptUnderTest -Name $PSCommandPath -Category Sensors
+        $target = Resolve-ScriptUnderTest -Name $PSCommandPath
+
+    .EXAMPLE
+        $target = Resolve-ScriptUnderTest -Name $PSCommandPath -Category Sensors
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Name,
 
-        [string]$Category
+        [string]$Category,
+
+        [string]$Root = $script:RepoRoot
     )
 
     $baseName = [System.IO.Path]::GetFileName($Name) -replace '\.Tests\.ps1$', '' -replace '\.psm?1$', ''
+    $rootPath = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).ProviderPath.TrimEnd('\', '/')
 
-    $files = @(Get-ChildItem -LiteralPath $script:RepoRoot -Recurse -File -Force -ErrorAction SilentlyContinue |
+    # -Force so hidden and dot-prefixed items are seen on every platform (Unix skips them
+    # otherwise); the Tests and .git segment exclusions below are then the only filter.
+    # Enumeration errors are collected, never swallowed: an unreadable folder could hide a
+    # second copy of the target, so it must not be reported as Found.
+    $enumErrors = $null
+    $files = @(Get-ChildItem -LiteralPath $rootPath -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable enumErrors |
             Where-Object {
                 $_.Name -notlike '*.Tests.ps1' -and
+                $_.Extension -in '.ps1', '.psm1' -and
                 ([System.IO.Path]::GetFileNameWithoutExtension($_.Name) -ceq $baseName)
             })
 
+    $unreadable = @(foreach ($err in @($enumErrors)) {
+            $errPath = if ($err.TargetObject -is [string]) { $err.TargetObject } else { [string]$err.Exception.Message }
+            $errRelative = if ($errPath.StartsWith($rootPath)) { $errPath.Substring($rootPath.Length).TrimStart('\', '/') } else { $errPath }
+            $errSegments = @($errRelative -split '[\\/]')
+            if ($errSegments -contains 'Tests' -or $errSegments -contains '.git') { continue }
+            $errPath
+        })
+
     $found = @(foreach ($file in $files) {
-            $relative = $file.FullName.Substring($script:RepoRoot.Length).TrimStart('\', '/')
+            $relative = $file.FullName.Substring($rootPath.Length).TrimStart('\', '/')
             $folders = @($relative -split '[\\/]' | Select-Object -SkipLast 1)
             if ($folders -contains 'Tests' -or $folders -contains '.git') { continue }
-            $file
+            [pscustomobject]@{ Relative = ($relative -replace '\\', '/'); Full = $file.FullName }
         })
 
     if ($Category) {
         $folder = $Category.Trim('/', '\') -replace '\\', '/'
-        $found = @($found | Where-Object {
-                $relative = $_.FullName.Substring($script:RepoRoot.Length + 1) -replace '\\', '/'
-                $relative -like "$folder/*"
-            })
+        $found = @($found | Where-Object { $_.Relative -like "$folder/*" })
     }
 
-    $where = if ($Category) { "under '$Category'" } else { 'under Sensors/, Packages/, Admin/, Deploy-Packages/ or Modules/' }
-    if ($found.Count -eq 0) { throw "No script named '$baseName' $where." }
-    if ($found.Count -gt 1) { throw "More than one script named '$baseName': $($found.FullName -join ', '). Pass -Category to choose one." }
-    $found[0].FullName
+    $status = 'Found'
+    $path = $null
+    $message = "Script '$baseName' found."
+    if ($unreadable.Count -gt 0) {
+        $status = 'Error'
+        $message = "Script '$baseName' could not be resolved reliably; these paths could not be read: $($unreadable -join ', ')."
+    }
+    elseif ($found.Count -eq 0) {
+        $status = 'NotFound'
+        $message = "Script '$baseName' was not found in the repository (looked for a .ps1 or .psm1 file outside Tests/). Rename the script or the test."
+    }
+    elseif ($found.Count -gt 1) {
+        $status = 'Ambiguous'
+        $message = "Script '$baseName' is ambiguous; it matches: $(($found | ForEach-Object { $_.Relative }) -join ', '). Pass -Category to choose one."
+    }
+    else {
+        $path = $found[0].Full
+    }
+
+    [pscustomobject]@{
+        Status  = $status
+        Name    = $baseName
+        Path    = $path
+        Matches = @($found | ForEach-Object { $_.Relative })
+        Message = $message
+    }
 }
 
 function Get-ScriptFunctionDefinition {
@@ -287,8 +338,11 @@ function Get-ScriptFunctionDefinition {
         rest of the script.
 
     .DESCRIPTION
-        Parses the file with the PowerShell AST and keeps only its top-level function
-        definitions. Dot-source the result in BeforeAll to test those functions while never
+        Parses the file with the PowerShell AST and keeps only the function definitions that
+        are direct children of the script's top-level statement list (its EndBlock). A function
+        nested inside a control-flow statement, such as if ($false) { function ... }, is not
+        extracted, so dot-sourcing the result never defines a function the script itself would
+        not define. Dot-source the result in BeforeAll to test those functions while never
         executing the script's top-level code (which may change registry, network adapters,
         services, or files).
 
@@ -328,7 +382,12 @@ function Get-ScriptFunctionDefinition {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
     if ($errors.Count -gt 0) { throw "Cannot parse '$Path': $($errors[0].Message)" }
 
-    $functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false))
+    # Only functions that are direct children of the script's EndBlock statement list. A
+    # function nested inside a control-flow statement (for example if ($false) { function
+    # ... }) is a deeper child and must not be extracted, or dot-sourcing would define a
+    # function the script itself never defines.
+    $statements = @(if ($ast.EndBlock) { $ast.EndBlock.Statements })
+    $functions = @($statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] })
     if ($Name) { $functions = @($functions | Where-Object { $Name -contains $_.Name }) }
     if ($functions.Count -eq 0) { throw "No matching top-level functions in '$Path'." }
 
@@ -420,7 +479,7 @@ function Register-CommandStub {
         [string]$PipelineParameter
     )
 
-    $identifier = '^[A-Za-z_][A-Za-z0-9_]*$'
+    $identifier = '^[A-Za-z_][A-Za-z0-9_]*\z'
     # Spelled out rather than [PSCmdlet]::CommonParameters, which the 5.1 analyzer profile
     # cannot confirm. ProgressAction is PowerShell 7.4+.
     $reserved = 'Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction', 'ProgressAction',
@@ -435,7 +494,7 @@ function Register-CommandStub {
     }
 
     foreach ($commandName in $Name) {
-        if ($commandName -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { throw "Invalid command name '$commandName'." }
+        if ($commandName -notmatch '^[A-Za-z][A-Za-z0-9_-]*\z') { throw "Invalid command name '$commandName'." }
 
         $existing = Get-Command -Name $commandName -ErrorAction SilentlyContinue
         $isStub = $existing -and $existing.CommandType -eq 'Function' -and $existing.Definition -like "*$script:StubMarker*"

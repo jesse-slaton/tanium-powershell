@@ -3,14 +3,32 @@
 
 BeforeAll {
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestHelpers.psm1') -Force
-    $script:ScriptPath = Resolve-ScriptUnderTest -Name $PSCommandPath
-    . (Get-ScriptFunctionDefinition -Path $script:ScriptPath)
+    $script:Target = Resolve-ScriptUnderTest -Name $PSCommandPath
+    if ($script:Target.Status -ne 'Found') { throw $script:Target.Message }
+    . (Get-ScriptFunctionDefinition -Path $script:Target.Path)
 }
 
 Describe 'Get-GeoIP' {
     BeforeEach {
         Mock Write-Progress { }
-        Mock Invoke-RestMethod { [pscustomobject]@{ Country = 'Testland'; City = 'Testville'; Query = 'x' } }
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                status      = 'success'
+                Country     = 'Testland'
+                CountryCode = 'TL'
+                Region      = 'TestRegion'
+                RegionName  = 'TestRegionName'
+                City        = 'Testville'
+                Zip         = '12345'
+                Org         = 'TestOrg'
+                ISP         = 'TestISP'
+                as          = 'AS123'
+                Query       = '8.8.8.8'
+                Lat         = 1.0
+                Lon         = 2.0
+                TimeZone    = 'Test/Zone'
+            }
+        }
     }
 
     It 'looks up a valid address: <Address>' -ForEach @(
@@ -18,7 +36,6 @@ Describe 'Get-GeoIP' {
         @{ Address = '0.0.0.0' }
         @{ Address = '255.255.255.255' }
         @{ Address = '10.0.200.249' }
-        @{ Address = '010.001.0.1' }
     ) {
         $result = Get-GeoIP -IPAddress $Address
         $result.IPAddress | Should -Be $Address
@@ -36,8 +53,18 @@ Describe 'Get-GeoIP' {
         @{ Address = "1.2.3.4`n" }
         @{ Address = '1.2.3' }
         @{ Address = '2001:db8::1' }
+        @{ Address = '010.001.0.1' }
+        @{ Address = '01.2.3.4' }
     ) {
         { Get-GeoIP -IPAddress $Address } | Should -Throw -ErrorId 'ParameterArgumentValidationError,Get-GeoIP'
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+    }
+
+    It 'rejects an address that uses Arabic-Indic digits' {
+        # U+0661 .. U+0664 (ARABIC-INDIC DIGIT ONE .. FOUR), built from code points so the
+        # test file stays ASCII; \d would match these, [0-9] must not.
+        $address = (1..4 | ForEach-Object { [char](0x0660 + $_) }) -join '.'
+        { Get-GeoIP -IPAddress $address } | Should -Throw -ErrorId 'ParameterArgumentValidationError,Get-GeoIP'
         Should -Invoke Invoke-RestMethod -Times 0 -Exactly
     }
 
@@ -62,6 +89,30 @@ Describe 'Get-GeoIP' {
         "$($warnings[0])" | Should -Be '8.8.8.8 : no network'
     }
 
+    It 'returns a defined error row for an empty response body' {
+        Mock Invoke-RestMethod { $null }
+        $result = Get-GeoIP -IPAddress '8.8.8.8' -WarningAction SilentlyContinue
+        @($result).Count | Should -Be 1
+        $result.IPAddress | Should -Be '8.8.8.8'
+        $result.Error | Should -Be 'empty response body'
+    }
+
+    It 'returns a defined error row for an HTML string body' {
+        Mock Invoke-RestMethod { '<html><body>not json</body></html>' }
+        $result = Get-GeoIP -IPAddress '8.8.8.8' -WarningAction SilentlyContinue
+        @($result).Count | Should -Be 1
+        $result.IPAddress | Should -Be '8.8.8.8'
+        $result.Error | Should -Be 'unexpected response type ''String'''
+    }
+
+    It 'returns a defined error row when the service reports status fail with HTTP 200' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ status = 'fail'; message = 'reserved range' } }
+        $result = Get-GeoIP -IPAddress '10.0.0.1' -WarningAction SilentlyContinue
+        @($result).Count | Should -Be 1
+        $result.IPAddress | Should -Be '10.0.0.1'
+        $result.Error | Should -Be 'reserved range'
+    }
+
     It 'makes one bounded attempt per address and never sleeps' {
         Mock Start-Sleep { }
         $null = Get-GeoIP -IPAddress '8.8.8.8', '1.1.1.1'
@@ -74,7 +125,7 @@ Describe 'Get-GeoIP help examples' {
     It 'uses only commands that exist on Windows' {
         $tokens = $null
         $errors = $null
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:ScriptPath, [ref]$tokens, [ref]$errors)
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
         $function = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-GeoIP' }, $true)
         $examples = @($function.GetHelpContent().Examples)
         $examples.Count | Should -BeGreaterThan 0

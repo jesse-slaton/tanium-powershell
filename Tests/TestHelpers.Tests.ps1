@@ -205,3 +205,145 @@ Describe 'Get-Utf16ByteOrderMark' {
         if ($Expected) { $result | Should -Be $Expected } else { $result | Should -BeNullOrEmpty }
     }
 }
+
+Describe 'Resolve-ScriptUnderTest' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:Root
+    }
+
+    It 'maps a test file name to its .ps1 script' {
+        $expected = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1'
+        $result = Resolve-ScriptUnderTest -Name 'Get-Thing.Tests.ps1' -Root $script:Root
+        $result.Status | Should -Be 'Found'
+        $result.Path | Should -Be $expected
+        $result.Matches | Should -Be @('Sensors/Get-Thing.ps1')
+    }
+
+    It 'maps a bare script name to its .psm1 module' {
+        $expected = Add-Fixture -Root $script:Root -RelativePath 'Modules/Get-Thing.psm1'
+        $result = Resolve-ScriptUnderTest -Name 'Get-Thing' -Root $script:Root
+        $result.Status | Should -Be 'Found'
+        $result.Path | Should -Be $expected
+    }
+
+    It 'ignores a sibling Foo.md so it does not become ambiguous' {
+        $expected = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1'
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.md' -Content '# doc'
+        $result = Resolve-ScriptUnderTest -Name 'Get-Thing.Tests.ps1' -Root $script:Root
+        $result.Status | Should -Be 'Found'
+        $result.Path | Should -Be $expected
+    }
+
+    It 'reports NotFound with a message that names the script' {
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Other.ps1'
+        $result = Resolve-ScriptUnderTest -Name 'Get-Thing.Tests.ps1' -Root $script:Root
+        $result.Status | Should -Be 'NotFound'
+        $result.Path | Should -BeNullOrEmpty
+        $result.Message | Should -BeLike "*'Get-Thing'*not found*"
+    }
+
+    It 'reports Ambiguous and lists every match' {
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1'
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Packages/Get-Thing.ps1'
+        $result = Resolve-ScriptUnderTest -Name 'Get-Thing.Tests.ps1' -Root $script:Root
+        $result.Status | Should -Be 'Ambiguous'
+        $result.Path | Should -BeNullOrEmpty
+        $result.Matches | Should -HaveCount 2
+        $result.Message | Should -BeLike '*Sensors/Get-Thing.ps1*'
+        $result.Message | Should -BeLike '*Packages/Get-Thing.ps1*'
+    }
+
+    # $env:OS, not $IsWindows: $IsWindows does not exist in Windows PowerShell 5.1. chmod is
+    # Unix-only, and root can read a 000 folder.
+    It 'reports Error, not Found, when a real folder cannot be read' -Skip:($env:OS -eq 'Windows_NT' -or $env:USER -eq 'root') {
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1'
+        $locked = Join-Path $script:Root 'Locked'
+        $null = Add-Fixture -Root $script:Root -RelativePath 'Locked/Get-Thing.ps1'
+        chmod 000 $locked
+        try {
+            $result = Resolve-ScriptUnderTest -Name 'Get-Thing.Tests.ps1' -Root $script:Root
+        }
+        finally {
+            chmod 755 $locked
+        }
+        $result.Status | Should -Be 'Error'
+        $result.Message | Should -BeLike '*Locked*'
+    }
+
+    It 'searches the real repo root by default without throwing' {
+        { Resolve-ScriptUnderTest -Name 'No-Such-Script-Anywhere.Tests.ps1' } | Should -Not -Throw
+        (Resolve-ScriptUnderTest -Name 'No-Such-Script-Anywhere.Tests.ps1').Status | Should -Be 'NotFound'
+    }
+}
+
+Describe 'Get-ScriptFunctionDefinition' {
+    BeforeEach {
+        $script:Root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:Root
+    }
+
+    It 'defines a top-level function and runs no top-level or parameter-default code' {
+        $topMarker = Join-Path $script:Root 'top.marker'
+        $paramMarker = Join-Path $script:Root 'param.marker'
+        $content = @"
+param([string]`$Marker = (Set-Content -LiteralPath '$paramMarker' -Value 'ran'))
+Set-Content -LiteralPath '$topMarker' -Value 'ran'
+function Get-Thing { 'thing' }
+"@
+        $path = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1' -Content $content
+        . (Get-ScriptFunctionDefinition -Path $path)
+        Get-Thing | Should -Be 'thing'
+        Test-Path -LiteralPath $topMarker | Should -BeFalse
+        Test-Path -LiteralPath $paramMarker | Should -BeFalse
+    }
+
+    It 'does not extract a function nested inside an if block' {
+        $content = @"
+if (`$false) { function Get-Hidden { 'hidden' } }
+function Get-Visible { 'visible' }
+"@
+        $path = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1' -Content $content
+        . (Get-ScriptFunctionDefinition -Path $path)
+        Get-Visible | Should -Be 'visible'
+        Get-Command Get-Hidden -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+
+    It 'extracts only the named function when -Name is given' {
+        $content = @"
+function Get-A { 'a' }
+function Get-B { 'b' }
+"@
+        $path = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1' -Content $content
+        . (Get-ScriptFunctionDefinition -Path $path -Name 'Get-A')
+        Get-A | Should -Be 'a'
+        Get-Command Get-B -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Register-CommandStub and Remove-CommandStub' {
+    BeforeEach {
+        $script:StubName = "Test-Stub_$([guid]::NewGuid().ToString('N'))"
+    }
+    AfterEach {
+        Remove-CommandStub -Name $script:StubName
+    }
+
+    It 'stubs a command that does not exist, and the stub throws when called' {
+        Register-CommandStub -Name $script:StubName -Parameter Foo
+        Get-Command -Name $script:StubName -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
+        { & $script:StubName -Foo 'x' } | Should -Throw '*Mock it before calling it*'
+    }
+
+    It 'does not stub a command that already exists' {
+        Register-CommandStub -Name 'Write-Output'
+        (Get-Command Write-Output).CommandType | Should -Be 'Cmdlet'
+    }
+
+    It 'removes the stub it created, never a real command' {
+        Register-CommandStub -Name $script:StubName -Parameter Foo
+        Remove-CommandStub -Name $script:StubName
+        Get-Command -Name $script:StubName -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        Get-Command Get-ChildItem -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
+    }
+}
