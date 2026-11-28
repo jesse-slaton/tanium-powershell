@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 165 |
+| keep | 166 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 187 |
+| total | 188 |
 
 ## Inventory
 
@@ -219,6 +219,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Sensors/Get-RateLimitStatus.ps1` | enumerates platform package rate limits with expiration status | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/System/Get-Sysinternals-Sensor.ps1` | downloads the Sysinternals Suite to C:\Bin, stops ZoomIt, Desktops and Process Explorer processes, and attempts to restart only those it confirmed exited, only when the executable is under C:\Bin and its name does not end in 64 (a restart can still fail) | platform package | yes | Complete | none found | keep |
 | `Sensors/GetBinaryTypeTaniumSensor.ps1` | reports whether each listed file is a 32-bit or 64-bit PE image | sensor | yes | Complete | none found | keep |
+| `Sensors/GetGeoIP-Sensor.ps1` | defines Get-GeoIP, which resolves the geographic location of IPv4 addresses from the ip-api.com JSON service | sensor | yes | Complete | none found | keep |
 | `Sensors/GetLastLoggedInUserDetails.ps1` | reports the last logged-in user's AD details pipe-delimited | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Sensors/GetOSBrandName.ps1` | reports the OS release display version from the registry | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Sensors/GetOSSetupDate.ps1` | reports the OS installation date | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
