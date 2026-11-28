@@ -48,6 +48,38 @@ Describe 'StartWPRSession-Sensor.ps1' {
         $actions | Should -Contain 'Cancel WPR recording'
         $actions | Should -Contain 'Write error log'
     }
+
+    It 'exits 1 when the run failed and 0 otherwise, initializing the flag false at the top level' {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
+        $top = @($ast.EndBlock.Statements)
+
+        # The failure flag is initialized false at the top level, before the body runs.
+        $flagInit = @($top | Where-Object {
+                $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $_.Left.Extent.Text -eq '$script:WprSessionFailed' -and
+                $_.Right.Extent.Text -eq '$false'
+            })
+        $flagInit.Count | Should -Be 1
+
+        # A failed run (flag set) reaches exit 1.
+        $failedBranch = @($top | Where-Object {
+                $_ -is [System.Management.Automation.Language.IfStatementAst] -and
+                $_.Clauses[0].Item1.Extent.Text -eq '$script:WprSessionFailed'
+            })
+        $failedBranch.Count | Should -Be 1
+        $failedExit = @($failedBranch[0].Clauses[0].Item2.Statements | Where-Object {
+                $_ -is [System.Management.Automation.Language.ExitStatementAst] -and $_.Extent.Text -eq 'exit 1'
+            })
+        $failedExit.Count | Should -Be 1
+
+        # A successful run falls through to exit 0.
+        $successExit = @($top | Where-Object {
+                $_ -is [System.Management.Automation.Language.ExitStatementAst] -and $_.Extent.Text -eq 'exit 0'
+            })
+        $successExit.Count | Should -Be 1
+    }
 }
 
 Describe 'ConvertTo-Seconds' {
@@ -92,6 +124,13 @@ Describe 'ConvertTo-Seconds' {
     ) {
         { ConvertTo-Seconds -InputDuration $Duration } | Should -Throw '*Invalid duration format*'
     }
+
+    It 'rejects a duration longer than Start-Sleep supports: <Duration>' -ForEach @(
+        @{ Duration = '2147484s' }
+        @{ Duration = '597h' }
+    ) {
+        { ConvertTo-Seconds -InputDuration $Duration } | Should -Throw '*too long*'
+    }
 }
 
 Describe 'InvokeWPRSession' {
@@ -105,6 +144,8 @@ Describe 'InvokeWPRSession' {
         Mock Start-Sleep { }
         $output = InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5
         $output | Should -Contain 'ETL file saved to C:\ETLs\pc.etl.'
+        # The "stopped" message reports the wpr -stop exit code, not the wpr -start exit code.
+        $output | Should -Contain 'WPR recording has stopped (wpr -stop exit code 0).'
         Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList -eq '-start CPU.light -filemode' -and $Wait }
         Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 5 }
         Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '-stop' -and $ArgumentList[1] -eq 'C:\ETLs\pc.etl' }
@@ -161,9 +202,10 @@ Describe 'InvokeWPRSession' {
         Should -Invoke Write-Warning -Times 0 -Exactly
     }
 
-    It 'performs nothing under -WhatIf: no recording, no sleep, no stop, no cancel' {
+    It 'performs nothing under -WhatIf: no recording, no sleep, no stop, no cancel, no progress' {
         Mock Start-Sleep { }
-        InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 -WhatIf
+        $output = InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 -WhatIf
+        @($output).Count | Should -Be 0
         Should -Invoke Start-Process -Times 0 -Exactly
         Should -Invoke Start-Sleep -Times 0 -Exactly
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
@@ -253,5 +295,69 @@ Describe 'Invoke-WPRSensor' {
         $null = New-Item -ItemType Directory -Path $folder
         $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $folder -ErrorAction SilentlyContinue -WhatIf
         @(Get-ChildItem -LiteralPath $folder -Filter '*.log').Count | Should -Be 0
+    }
+
+    It 'sets the failure flag when the recording fails' {
+        $script:WprSessionFailed = $false
+        Mock Start-Process { [pscustomobject]@{ Id = 42; HasExited = $true; ExitCode = 5 } }
+        Mock Start-Sleep { }
+        Mock Invoke-Wpr { 0 }
+        $folder = Join-Path $TestDrive 'flag-fail'
+        $null = New-Item -ItemType Directory -Path $folder
+        $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $folder -ErrorAction SilentlyContinue
+        $script:WprSessionFailed | Should -Be $true
+    }
+
+    It 'leaves the failure flag false after a successful recording' {
+        $script:WprSessionFailed = $false
+        Mock InvokeWPRSession { }
+        $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $TestDrive
+        $script:WprSessionFailed | Should -Be $false
+    }
+
+    It 'rejects an empty output path and flags the failure' {
+        $script:WprSessionFailed = $false
+        Mock InvokeWPRSession { }
+        $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath '' -ErrorAction SilentlyContinue
+        $script:WprSessionFailed | Should -Be $true
+        Should -Invoke InvokeWPRSession -Times 0 -Exactly
+    }
+
+    It 'rejects a non-directory output path before recording' {
+        $script:WprSessionFailed = $false
+        Mock InvokeWPRSession { }
+        $file = Join-Path $TestDrive 'not-a-dir'
+        $null = New-Item -ItemType File -Path $file
+        $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $file -ErrorAction SilentlyContinue
+        $script:WprSessionFailed | Should -Be $true
+        Should -Invoke InvokeWPRSession -Times 0 -Exactly
+    }
+
+    It 'treats brackets in the output path literally' {
+        $script:WprSessionFailed = $false
+        Mock InvokeWPRSession { }
+        $bracket = Join-Path $TestDrive 'we[1]'
+        $null = New-Item -ItemType Directory -Path $bracket
+        $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $bracket -ErrorAction SilentlyContinue
+        Should -Invoke InvokeWPRSession -Times 1 -Exactly
+        $script:WprSessionFailed | Should -Be $false
+    }
+
+    It 'writes the error log to a path with brackets literally' {
+        $bracket = Join-Path $TestDrive 'we[2]'
+        $null = New-Item -ItemType Directory -Path $bracket
+        $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $bracket -ErrorAction SilentlyContinue
+        @(Get-ChildItem -LiteralPath $bracket -Filter '*.log').Count | Should -Be 1
+    }
+
+    It 'performs no recording and prints no progress under -WhatIf with a valid duration' {
+        Mock Start-Process { }
+        Mock Start-Sleep { }
+        Mock Invoke-Wpr { 0 }
+        $output = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $TestDrive -WhatIf
+        @($output).Count | Should -Be 0
+        Should -Invoke Start-Process -Times 0 -Exactly
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+        Should -Invoke Invoke-Wpr -Times 0 -Exactly
     }
 }

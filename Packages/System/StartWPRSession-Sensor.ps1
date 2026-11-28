@@ -12,9 +12,9 @@
     messages (start and stop times, the saved ETL path) are written to the output stream as
     strings.
 
-    If the script body throws (an invalid duration, or an OutputPath that does not exist), the
-    error is written with Write-Error, and the script tries to append it to
-    <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in OutputPath. If wpr -start fails (for example,
+    If the script body throws (an invalid duration, or an OutputPath that is empty, missing or
+    not a directory), the error is written with Write-Error, and the script tries to append it
+    to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in OutputPath. If wpr -start fails (for example,
     the session is not elevated, or another WPR trace is already running), that is reported the
     same way, and the script neither sleeps nor runs wpr -stop or wpr -cancel, so a trace
     someone else started is left alone. If wpr -stop fails, that is reported the same way too,
@@ -22,13 +22,15 @@
     a failed wpr -cancel is written as a warning.
 
     The error log is written before the error, so it is written even when the caller's
-    ErrorActionPreference is Stop, which turns the error into a terminating one.
+    ErrorActionPreference is Stop, which turns the error into a terminating one. The log write
+    is best-effort: if it fails, the error is still reported and the script still exits 1.
 
     Every state change (starting, stopping and cancelling the trace, and writing the error log)
     is gated by $PSCmdlet.ShouldProcess, so -WhatIf starts nothing, records nothing, writes no
-    file and stops or cancels nothing, and -Confirm prompts before each change. The script
-    exits 0 after a completed recording and 1 when a start, stop or cancel fails, so a failed
-    run does not look like success.
+    file and stops or cancels nothing, and -Confirm prompts before each change. The script exits
+    0 after a completed recording and 1 on any failure (an invalid duration, an empty, missing or
+    non-directory OutputPath, or a failed start, stop or cancel), so a failed run never looks
+    like success.
 
 .PARAMETER Duration
     Specifies the duration as one or more whole numbers, each followed by a unit: h, hr, hrs,
@@ -66,8 +68,9 @@
     is written. A process that is killed outright runs no cleanup; end such a trace with
     wpr -cancel.
 
-    Known issue (not fixed here): writing the error log fails when OutputPath itself does not
-    exist.
+    The error log is written to OutputPath only when OutputPath is a writable directory; when it
+    is empty, missing, or not a directory, the log cannot be written. In that case the error is
+    still reported on the error stream and the script exits non-zero.
 
     This script changes endpoint state (it starts and stops a WPR trace), so it is a platform
     package, not a sensor, despite the -Sensor file name.
@@ -101,9 +104,10 @@ function ConvertTo-Seconds {
         throw "Invalid duration format. Please specify the duration in hours (h), minutes (m), or seconds (s), for example 1h30m."
     }
 
-    $total = 0
+    # Accumulate in a long so a very large duration cannot overflow the intermediate int arithmetic.
+    $total = [long]0
     foreach ($match in [regex]::Matches($InputDuration, $part, 'IgnoreCase')) {
-        $value = [int]$match.Groups[1].Value
+        $value = [long]$match.Groups[1].Value
         # The unit is keyed on its first letter.
         switch ($match.Groups[2].Value.Substring(0, 1)) {
             'h' { $total += $value * 3600 }
@@ -111,7 +115,15 @@ function ConvertTo-Seconds {
             's' { $total += $value }
         }
     }
-    $total
+
+    # Start-Sleep -Seconds turns the value into milliseconds through an int, so the largest whole
+    # number of seconds it accepts is [int]::MaxValue / 1000 = 2147483. Reject anything longer
+    # before a recording can start.
+    if ($total -gt 2147483) {
+        throw "Duration is too long: $total seconds exceeds the maximum of 2147483 seconds."
+    }
+
+    [int]$total
 }
 
 function Invoke-Wpr {
@@ -166,7 +178,9 @@ function InvokeWPRSession {
         [int]$Seconds
     )
 
-    Write-Output "Starting WPR recording for profile '$WprProfile' at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+    if (-not $WhatIfPreference) {
+        Write-Output "Starting WPR recording for profile '$WprProfile' at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+    }
 
     $profileExtension = if ($VerbosePreference -eq 'Continue') { ".verbose" } else { ".light" }
     $profileName = "$WprProfile$profileExtension"
@@ -191,6 +205,7 @@ function InvokeWPRSession {
 
     # The trace is system-wide and outlives this script, so cancel it if the script is
     # stopped (Ctrl+C, a stopped pipeline) or fails before 'wpr -stop' has run.
+    $stopExitCode = $null
     $stopped = $false
     try {
         # Sleep for the specified duration to allow the WPR to record.
@@ -213,23 +228,22 @@ function InvokeWPRSession {
     }
     finally {
         if (-not $stopped) {
-            # A warning, not a throw: a throw here would hide the error that got us here.
             if ($PSCmdlet.ShouldProcess('WPR trace', 'Cancel WPR recording')) {
                 $cancelExitCode = Invoke-Wpr -ArgumentList '-cancel'
                 if ($cancelExitCode -ne 0) {
-                    Write-Warning "wpr -cancel failed with exit code $cancelExitCode. The trace may still be running; end it with wpr -cancel."
+                    # A warning, not a throw: a throw here would hide the error that got us here.
+                    Write-Warning "wpr -cancel failed with exit code $cancelExitCode. Check for a running WPR trace and end it with wpr -cancel if needed."
                 }
+            }
+            else {
+                # -Confirm declined the cancel, so a trace is still running. This path cannot be
+                # tested without an interactive host to answer the prompt.
+                Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel."
             }
         }
     }
 
-    # Output the process information if verbose output is enabled.
-    if ($wprProcess -and $wprProcess.HasExited) {
-        Write-Output "WPR recording has stopped. Process Exit Code: $($wprProcess.ExitCode)"
-    } else {
-        Write-Output "WPR recording has stopped."
-    }
-
+    Write-Output "WPR recording has stopped (wpr -stop exit code $stopExitCode)."
     Write-Output "ETL file saved to $OutputFile."
 }
 
@@ -250,30 +264,59 @@ function Invoke-WPRSensor {
     $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
 
     try {
-        Write-Output "Script execution started at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+        # Validate the output path up front: an empty or whitespace path (the Desktop folder can
+        # resolve to empty under SYSTEM) must fail here with a clear message, before any path
+        # construction or Test-Path call can throw or misreport.
+        if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+            throw "Output path is empty or whitespace, so the ETL file cannot be written."
+        }
+
+        if (-not $WhatIfPreference) {
+            Write-Output "Script execution started at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+        }
+
         $seconds = ConvertTo-Seconds -InputDuration $Duration
 
+        # [System.IO.Path]::Combine, not Join-Path: Join-Path has no -LiteralPath on 5.1, and
+        # neither it nor Add-Content may treat [ and ] in the path as wildcards.
         $fileName = "$computerName" + "_" + "$timestamp.etl"
-        $fullPath = Join-Path -Path $OutputPath -ChildPath $fileName
+        $fullPath = [System.IO.Path]::Combine($OutputPath, $fileName)
 
-        if (-not (Test-Path -Path $OutputPath)) {
-            throw "Output path does not exist: $OutputPath"
+        if (-not (Test-Path -LiteralPath $OutputPath -PathType Container)) {
+            throw "Output path does not exist or is not a directory: $OutputPath"
         }
 
         InvokeWPRSession -WprProfile $WprProfile -OutputFile $fullPath -Seconds $seconds
 
-        Write-Output "Script execution completed at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+        if (-not $WhatIfPreference) {
+            Write-Output "Script execution completed at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')."
+        }
     }
     catch {
-        $errorMessage = $_.Exception.Message
-        # Log first: under a caller's ErrorActionPreference of Stop, Write-Error terminates.
-        $logFile = Join-Path -Path $OutputPath -ChildPath "${computerName}_$timestamp.log"
-        if ($PSCmdlet.ShouldProcess($logFile, 'Write error log')) {
-            Add-Content -Path $logFile -Value "Error: $errorMessage"
-        }
-        Write-Verbose "Error details have been logged to $logFile."
-        Write-Error "An error occurred: $errorMessage"
+        # Set the failure flag first: a throw while building or writing the log below must not
+        # skip it, or the script would fall through to exit 0 (see the top-level exit).
         $script:WprSessionFailed = $true
+        $errorMessage = $_.Exception.Message
+
+        # Log first, in its own try/catch so a log failure cannot hide the real error or skip the
+        # non-zero exit. Logging before Write-Error (below) means the log is written even when a
+        # caller's ErrorActionPreference is Stop, which makes Write-Error terminate. A null or
+        # whitespace OutputPath has no log location, so the write is skipped rather than pointed
+        # at the current directory.
+        if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
+            try {
+                $logFile = [System.IO.Path]::Combine($OutputPath, "${computerName}_$timestamp.log")
+                if ($PSCmdlet.ShouldProcess($logFile, 'Write error log')) {
+                    Add-Content -LiteralPath $logFile -Value "Error: $errorMessage"
+                    Write-Verbose "Error details have been logged to $logFile."
+                }
+            }
+            catch {
+                Write-Verbose "Could not write the error log: $($_.Exception.Message)"
+            }
+        }
+
+        Write-Error "An error occurred: $errorMessage"
     }
 }
 
