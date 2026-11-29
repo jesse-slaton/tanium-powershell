@@ -14,7 +14,9 @@
 
     If the script body throws (an invalid duration, or an OutputPath that is empty, missing or
     not a directory), the error is written with Write-Error, and the script tries to append it
-    to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in OutputPath. If wpr -start fails (for example,
+    to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in the fixed
+    %ProgramData%\Tanium\Logs\StartWPRSession directory (falling back to CommonApplicationData if
+    %ProgramData% is unavailable). If wpr -start fails (for example,
     the session is not elevated, or another WPR trace is already running), that is reported the
     same way, and the script neither sleeps nor runs wpr -stop or wpr -cancel, so a trace
     someone else started is left alone. If wpr -stop fails, that is reported the same way too,
@@ -79,8 +81,9 @@
     that process and cancels only if it exited 0. If the outcome cannot be read (the process
     did not exit in time, or the stop landed before wpr.exe was launched and returned), it does
     NOT cancel, in case the trace belongs to someone else, and writes a warning telling the
-    operator to check wpr -status and run wpr -cancel if the trace is theirs. This is a known
-    limitation: it has not been validated against a real WPR trace.
+    operator to check wpr -status and run wpr -cancel if the trace is theirs. This interrupted-start
+    recovery has not been validated with a real WPR trace; a normal three-second recording was
+    validated on Windows 11 with PowerShell 5.1. The remaining limitation is tracked in issue #129.
 
     Error logs use the fixed location `%ProgramData%\Tanium\Logs\StartWPRSession`, independent of
     OutputPath. The package creates that directory when needed, subject to ShouldProcess. If the
@@ -348,7 +351,8 @@ function InvokeWPRSession {
 function Invoke-WPRSensor {
     <#
     .SYNOPSIS
-    The script body: records one WPR session, and logs any error to a file in OutputPath.
+    The script body: records one WPR session, and logs errors under
+    %ProgramData%\Tanium\Logs\StartWPRSession.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -409,6 +413,7 @@ function Invoke-WPRSensor {
             if ($null -ne $logDirectory) {
                 if (-not (Test-Path -LiteralPath $logDirectory -PathType Container)) {
                     if ($PSCmdlet.ShouldProcess($logDirectory, 'Create WPR error log directory')) {
+                        # New-Item has no -LiteralPath in Windows PowerShell 5.1; its -Path is literal.
                         $null = New-Item -ItemType Directory -Path $logDirectory -Force -ErrorAction Stop
                     }
                 }

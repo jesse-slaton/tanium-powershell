@@ -367,6 +367,22 @@ Describe 'Invoke-WPRSensor' {
         Get-Content -LiteralPath $logs[0].FullName | Should -BeLike 'Error: Invalid duration format*'
     }
 
+    It 'creates the fixed log path literally when ProgramData contains brackets' {
+        $literalProgramData = Join-Path $TestDrive 'Program[Data]'
+        $wildcardMatch = Join-Path $TestDrive 'ProgramD'
+        $null = [System.IO.Directory]::CreateDirectory($literalProgramData)
+        $null = [System.IO.Directory]::CreateDirectory($wildcardMatch)
+        $env:ProgramData = $literalProgramData
+        $script:WprTestLogDirectory = Join-Path $literalProgramData 'Tanium/Logs/StartWPRSession'
+        $wildcardLogDirectory = Join-Path $wildcardMatch 'Tanium/Logs/StartWPRSession'
+
+        $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $TestDrive -ErrorAction SilentlyContinue
+
+        (Test-Path -LiteralPath $script:WprTestLogDirectory -PathType Container) | Should -BeTrue
+        (Test-Path -LiteralPath $wildcardLogDirectory -PathType Container) | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').Count | Should -Be 1
+    }
+
     It 'writes the error to the error stream' {
         $folder = Join-Path $TestDrive 'error-stream'
         $null = New-Item -ItemType Directory -Path $folder
