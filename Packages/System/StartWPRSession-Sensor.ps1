@@ -27,10 +27,15 @@
 
     Every state change (starting, stopping and cancelling the trace, and writing the error log)
     is gated by $PSCmdlet.ShouldProcess, so -WhatIf starts nothing, records nothing, writes no
-    file and stops or cancels nothing, and -Confirm prompts before each change. The script exits
-    0 after a completed recording and 1 on any failure (an invalid duration, an empty, missing or
-    non-directory OutputPath, or a failed start, stop or cancel), so a failed run never looks
-    like success.
+    file and stops or cancels nothing, and -Confirm prompts before each change. -WhatIf is a
+    preview and exits 0; declining the start or stop prompt is a refused run and exits 1, so a
+    run that recorded nothing never looks like success. The script exits 0 after a completed
+    recording and 1 on any failure (an invalid duration, an empty, missing or non-directory
+    OutputPath, a declined start or stop, or a failed start, stop or cancel).
+
+    OutputPath is validated as an existing FileSystem directory and resolved to its native path
+    (Convert-Path -LiteralPath) before the ETL path is built, so a relative path, a path with [
+    or ] in it, or a temporary PowerShell drive (New-PSDrive) reaches wpr.exe as a real path.
 
 .PARAMETER Duration
     Specifies the duration as one or more whole numbers, each followed by a unit: h, hr, hrs,
@@ -67,6 +72,15 @@
     cancels the trace with wpr -cancel, so no system-wide trace is left running and no ETL file
     is written. A process that is killed outright runs no cleanup; end such a trace with
     wpr -cancel.
+
+    The script only cancels a trace it proved it started: wpr -start exits 0 only when it
+    started a trace, so the cancel needs exit code 0 from the wpr.exe process this run launched.
+    If the script is stopped while wpr -start is still running, it waits up to 10 seconds for
+    that process and cancels only if it exited 0. If the outcome cannot be read (the process
+    did not exit in time, or the stop landed before wpr.exe was launched and returned), it does
+    NOT cancel, in case the trace belongs to someone else, and writes a warning telling the
+    operator to check wpr -status and run wpr -cancel if the trace is theirs. This is a known
+    limitation: it has not been validated against a real WPR trace.
 
     The error log is written to OutputPath only when OutputPath is a writable directory; when it
     is empty, missing, or not a directory, the log cannot be written. In that case the error is
@@ -136,6 +150,25 @@ function Invoke-Wpr {
     $LASTEXITCODE
 }
 
+function Get-NativeDirectoryPath {
+    # Returns the native filesystem path of an existing directory, or $null when the path is
+    # empty, does not exist, is not a directory, or is not on the FileSystem provider (for
+    # example a registry key). The path is treated literally (so [ and ] are not wildcards) and a
+    # relative path or a PowerShell-only drive (New-PSDrive) is resolved to the real path, because
+    # wpr.exe is a native program that cannot see PowerShell locations or drives.
+    param([string]$Path)
+
+    try {
+        if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $null }
+        if ((Resolve-Path -LiteralPath $Path).Provider.Name -ne 'FileSystem') { return $null }
+        Convert-Path -LiteralPath $Path
+    }
+    catch {
+        $null
+    }
+}
+
 function InvokeWPRSession {
     <#
     .SYNOPSIS
@@ -151,6 +184,13 @@ function InvokeWPRSession {
 
     If 'wpr -start' exits with a nonzero code (for example, another WPR trace is already running), the function throws
     before it sleeps, and runs neither 'wpr -stop' nor 'wpr -cancel', which would act on that other trace.
+
+    The launch of 'wpr -start' is inside the cleanup scope. Exit code 0 from the wpr.exe process this call launched is
+    the only proof that it owns the trace, and the cancel is issued only with that proof. If the call is interrupted
+    during the start and the process exits 0, the trace is cancelled; if the outcome cannot be established, nothing is
+    cancelled and a warning tells the operator to check wpr -status.
+
+    Declining the start or stop prompt (-Confirm) throws, so the caller records a failure; -WhatIf returns without error.
 
     If 'wpr -stop' exits with a nonzero code, the function runs 'wpr -cancel' so the trace does not keep running, and
     throws without claiming an ETL file. A nonzero exit code from 'wpr -cancel' is written as a warning.
@@ -186,28 +226,53 @@ function InvokeWPRSession {
     $profileName = "$WprProfile$profileExtension"
     $wprArguments = "-start $profileName -filemode"
 
-    # -WhatIf (or a -Confirm declined by the caller) reports the change and returns without
-    # recording, sleeping, stopping or cancelling, so nothing is changed and no ETL is written.
+    # Distinguish the two reasons ShouldProcess returns false. -WhatIf is a preview: return
+    # without starting anything, so the failure flag stays false and the run exits 0. A declined
+    # -Confirm prompt is a refused run, so throw so the caller records the failure and exits 1.
+    # $WhatIfPreference is dynamically scoped, so it reflects the caller's -WhatIf here.
     if (-not $PSCmdlet.ShouldProcess($profileName, 'Start WPR recording')) {
-        return
+        if ($WhatIfPreference) {
+            return
+        }
+        throw "WPR recording was not started: the start prompt was declined."
     }
 
-    # Start the trace and wait for 'wpr -start' to exit, so its exit code can be checked.
-    $wprProcess = Start-Process wpr.exe -ArgumentList $wprArguments -WindowStyle Hidden -PassThru -Wait
-
-    Write-Verbose "WPR process started with ID: $($wprProcess.Id)"
-
-    # A failed start (another trace already running, not elevated) means this script owns no
-    # trace, so it must not stop or cancel one.
-    if ($wprProcess.ExitCode -ne 0) {
-        throw "wpr $wprArguments failed with exit code $($wprProcess.ExitCode)."
-    }
-
-    # The trace is system-wide and outlives this script, so cancel it if the script is
-    # stopped (Ctrl+C, a stopped pipeline) or fails before 'wpr -stop' has run.
+    # The trace is system-wide and outlives this script, so everything from the launch of
+    # 'wpr -start' onward is inside one try, and the finally block cancels the trace if the
+    # script is stopped (Ctrl+C, a stopped pipeline) or fails before 'wpr -stop' has run.
+    #
+    # The cancel is only ever issued for a trace this invocation provably started. wpr -start
+    # exits 0 only when it started a trace; when another trace is already running (or the
+    # session is not elevated) it exits nonzero. So ownership is proven by exit code 0 from the
+    # wpr.exe process this invocation launched, and by nothing else. Start-Process is not given
+    # -Wait: with -Wait an interruption would leave no process object, and so no way to learn
+    # the outcome. Without it the process object is held here, so an interrupted wait can still
+    # be settled in the finally block.
+    $wprProcess = $null
+    $traceOwned = $false
+    $startFailed = $false
     $stopExitCode = $null
     $stopped = $false
     try {
+        $wprProcess = Start-Process wpr.exe -ArgumentList $wprArguments -WindowStyle Hidden -PassThru
+
+        # Reading Handle caches the process handle, so ExitCode is available after the process exits
+        # (Windows PowerShell 5.1 returns a null ExitCode for a -PassThru process otherwise).
+        $null = $wprProcess.Handle
+
+        Write-Verbose "WPR process started with ID: $($wprProcess.Id)"
+
+        # Wait for 'wpr -start' to exit, so its exit code can be checked.
+        Wait-Process -InputObject $wprProcess
+
+        # A failed start (another trace already running, not elevated) means this script owns no
+        # trace, so it must not stop or cancel one.
+        if ($wprProcess.ExitCode -ne 0) {
+            $startFailed = $true
+            throw "wpr $wprArguments failed with exit code $($wprProcess.ExitCode)."
+        }
+        $traceOwned = $true
+
         # Sleep for the specified duration to allow the WPR to record.
         # This is necessary because the WPR process runs indefinitely and does not have a built-in timeout.
         Start-Sleep -Seconds $Seconds
@@ -219,26 +284,47 @@ function InvokeWPRSession {
                 throw "wpr -stop $OutputFile failed with exit code $stopExitCode."
             }
         }
-        else {
-            # -Confirm declined the stop: leave the trace to the finally block's cancel, and
-            # report the recording as not completed rather than claiming an ETL file.
+        elseif (-not $WhatIfPreference) {
+            # A -Confirm prompt was declined (not -WhatIf): leave the trace to the finally block's
+            # cancel, and fail the run rather than claim an ETL file.
             throw "wpr -stop was not confirmed, so the recording was not stopped."
         }
         $stopped = $true
     }
     finally {
-        if (-not $stopped) {
-            if ($PSCmdlet.ShouldProcess('WPR trace', 'Cancel WPR recording')) {
-                $cancelExitCode = Invoke-Wpr -ArgumentList '-cancel'
-                if ($cancelExitCode -ne 0) {
-                    # A warning, not a throw: a throw here would hide the error that got us here.
-                    Write-Warning "wpr -cancel failed with exit code $cancelExitCode. Check for a running WPR trace and end it with wpr -cancel if needed."
+        if (-not $stopped -and -not $startFailed) {
+            if (-not $traceOwned) {
+                # Interrupted (or failed to launch) before the start outcome was read. Settle it from
+                # the process this invocation launched: exit code 0 proves it started the trace.
+                $exited = $false
+                if ($null -ne $wprProcess) {
+                    try { $exited = $wprProcess.WaitForExit(10000) } catch { $exited = $false }
+                }
+                if ($exited -and $wprProcess.ExitCode -eq 0) {
+                    $traceOwned = $true
+                }
+                elseif ($exited -and $null -ne $wprProcess.ExitCode) {
+                    # The start failed, so no trace of ours exists; leave any other trace alone.
+                }
+                else {
+                    Write-Warning "The WPR start did not finish, so it could not be confirmed whether this run started a trace. The trace was NOT cancelled, in case it belongs to another process. Check with wpr -status, and end the trace with wpr -cancel if it is yours."
                 }
             }
-            else {
-                # -Confirm declined the cancel, so a trace is still running. This path cannot be
-                # tested without an interactive host to answer the prompt.
-                Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel."
+            if ($traceOwned) {
+                if ($PSCmdlet.ShouldProcess('WPR trace', 'Cancel WPR recording')) {
+                    $cancelExitCode = Invoke-Wpr -ArgumentList '-cancel'
+                    if ($cancelExitCode -ne 0) {
+                        # A warning, not a throw: a throw here would hide the error that got us here.
+                        Write-Warning "wpr -cancel failed with exit code $cancelExitCode. Check for a running WPR trace and end it with wpr -cancel if needed."
+                    }
+                }
+                elseif (-not $WhatIfPreference) {
+                    # A -Confirm prompt was declined (not -WhatIf): the trace may still be running.
+                    # The run already fails through the pending throw that got us here, so this only
+                    # warns the operator to clean up. This path cannot be unit-tested without an
+                    # interactive host to answer the prompt.
+                    Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel."
+                }
             }
         }
     }
@@ -277,14 +363,19 @@ function Invoke-WPRSensor {
 
         $seconds = ConvertTo-Seconds -InputDuration $Duration
 
+        # Validate the directory and resolve it to a native filesystem path: wpr.exe cannot see a
+        # PowerShell drive or the current PowerShell location, so a temporary PSDrive path or a
+        # relative path must not reach 'wpr -stop' as written. Convert-Path -LiteralPath (inside
+        # the helper) also keeps [ and ] literal.
+        $nativeOutputPath = Get-NativeDirectoryPath -Path $OutputPath
+        if ($null -eq $nativeOutputPath) {
+            throw "Output path does not exist or is not a directory: $OutputPath"
+        }
+
         # [System.IO.Path]::Combine, not Join-Path: Join-Path has no -LiteralPath on 5.1, and
         # neither it nor Add-Content may treat [ and ] in the path as wildcards.
         $fileName = "$computerName" + "_" + "$timestamp.etl"
-        $fullPath = [System.IO.Path]::Combine($OutputPath, $fileName)
-
-        if (-not (Test-Path -LiteralPath $OutputPath -PathType Container)) {
-            throw "Output path does not exist or is not a directory: $OutputPath"
-        }
+        $fullPath = [System.IO.Path]::Combine($nativeOutputPath, $fileName)
 
         InvokeWPRSession -WprProfile $WprProfile -OutputFile $fullPath -Seconds $seconds
 
@@ -300,20 +391,22 @@ function Invoke-WPRSensor {
 
         # Log first, in its own try/catch so a log failure cannot hide the real error or skip the
         # non-zero exit. Logging before Write-Error (below) means the log is written even when a
-        # caller's ErrorActionPreference is Stop, which makes Write-Error terminate. A null or
-        # whitespace OutputPath has no log location, so the write is skipped rather than pointed
-        # at the current directory.
-        if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
-            try {
-                $logFile = [System.IO.Path]::Combine($OutputPath, "${computerName}_$timestamp.log")
+        # caller's ErrorActionPreference is Stop, which makes Write-Error terminate. The log is
+        # only written to an existing FileSystem directory (resolved to its native path): a null,
+        # whitespace, missing, non-directory or non-FileSystem OutputPath has no log location, so
+        # the write is skipped rather than pointed at the current directory or another provider.
+        try {
+            $logDirectory = Get-NativeDirectoryPath -Path $OutputPath
+            if ($null -ne $logDirectory) {
+                $logFile = [System.IO.Path]::Combine($logDirectory, "${computerName}_$timestamp.log")
                 if ($PSCmdlet.ShouldProcess($logFile, 'Write error log')) {
                     Add-Content -LiteralPath $logFile -Value "Error: $errorMessage"
                     Write-Verbose "Error details have been logged to $logFile."
                 }
             }
-            catch {
-                Write-Verbose "Could not write the error log: $($_.Exception.Message)"
-            }
+        }
+        catch {
+            Write-Verbose "Could not write the error log: $($_.Exception.Message)"
         }
 
         Write-Error "An error occurred: $errorMessage"
