@@ -6,6 +6,7 @@ BeforeAll {
     $script:Target = Resolve-ScriptUnderTest -Name $PSCommandPath
     if ($script:Target.Status -ne 'Found') { throw $script:Target.Message }
     . (Get-ScriptFunctionDefinition -Path $script:Target.Path)
+    . (Get-ScriptFunctionDefinition -Path $script:Target.Path -Name 'Get-WprLogDirectory')
 
     # A stand-in for the process object Start-Process -PassThru returns. -NotExited models a
     # wpr.exe that has not exited (so its outcome is unknown); WaitForExit reports HasExited.
@@ -336,22 +337,31 @@ Describe 'InvokeWPRSession' {
 Describe 'Invoke-WPRSensor' {
     BeforeAll {
         $script:SavedComputerName = $env:COMPUTERNAME
+        $script:SavedProgramData = $env:ProgramData
         $env:COMPUTERNAME = 'TESTPC'
     }
 
     AfterAll {
         $env:COMPUTERNAME = $script:SavedComputerName
+        $env:ProgramData = $script:SavedProgramData
     }
 
     BeforeEach {
         Mock Wait-Process { } -RemoveParameterType InputObject
+        $env:ProgramData = $TestDrive
+        $script:WprTestLogDirectory = Join-Path $TestDrive 'Tanium/Logs/StartWPRSession'
+        if (Test-Path -LiteralPath $script:WprTestLogDirectory) {
+            Remove-Item -LiteralPath $script:WprTestLogDirectory -Recurse -Force
+        }
+        $null = New-Item -ItemType Directory -Path $script:WprTestLogDirectory -Force -ErrorAction Stop
+        Mock Get-WprLogDirectory { $script:WprTestLogDirectory }
     }
 
-    It 'names the error log COMPUTERNAME_timestamp.log, even when the duration is invalid' {
+    It 'names the error log COMPUTERNAME_timestamp.log in the fixed directory, even when duration is invalid' {
         $folder = Join-Path $TestDrive 'invalid-duration'
         $null = New-Item -ItemType Directory -Path $folder
         $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $folder -ErrorAction SilentlyContinue
-        $logs = @(Get-ChildItem -LiteralPath $folder -Filter '*.log')
+        $logs = @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log')
         $logs.Count | Should -Be 1
         $logs[0].Name | Should -Match '^TESTPC_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$'
         Get-Content -LiteralPath $logs[0].FullName | Should -BeLike 'Error: Invalid duration format*'
@@ -367,6 +377,33 @@ Describe 'Invoke-WPRSensor' {
         "$($errors[0])" | Should -BeLike 'An error occurred: Invalid duration format*'
     }
 
+    It 'records a terminating Start-Process launch failure and exits through the failure path' {
+        $script:WprSessionFailed = $false
+        Mock Start-Process { throw 'wpr launch denied' }
+        Mock Start-Sleep { }
+        Mock Invoke-Wpr { 0 }
+        $output = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $TestDrive -ErrorAction Continue 2>&1
+        $script:WprSessionFailed | Should -Be $true
+        @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 1
+        "$($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })" | Should -BeLike '*An error occurred: wpr launch denied*'
+        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -Be 'Error: wpr launch denied'
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+        Should -Invoke Invoke-Wpr -Times 0 -Exactly
+    }
+
+    It 'reports a fixed log-write failure as a warning while preserving the original error' {
+        $script:WprSessionFailed = $false
+        Mock Start-Process { throw 'wpr launch denied' }
+        Mock Add-Content { throw 'log denied' }
+        Mock Write-Warning { }
+        $output = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $TestDrive -ErrorAction Continue 2>&1
+        $script:WprSessionFailed | Should -Be $true
+        @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 1
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*Could not write the WPR error log: log denied*' }
+        "$($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })" | Should -BeLike '*An error occurred: wpr launch denied*'
+        Should -Invoke Add-Content -Times 1 -Exactly -ParameterFilter { $LiteralPath -like '*Tanium*Logs*StartWPRSession*' }
+    }
+
     It 'writes and logs a failed wpr -start' {
         Mock Start-Process { New-FakeWprProcess -ExitCode 5 }
         Mock Start-Sleep { }
@@ -377,7 +414,7 @@ Describe 'Invoke-WPRSensor' {
         $errors = @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
         $errors.Count | Should -Be 1
         "$($errors[0])" | Should -BeLike 'An error occurred: wpr -start CPU.light -filemode failed with exit code 5.'
-        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $folder -Filter '*.log').FullName | Should -Be 'Error: wpr -start CPU.light -filemode failed with exit code 5.'
+        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -Be 'Error: wpr -start CPU.light -filemode failed with exit code 5.'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
     }
 
@@ -393,7 +430,7 @@ Describe 'Invoke-WPRSensor' {
         $errors.Count | Should -Be 1
         "$($errors[0])" | Should -BeLike 'An error occurred: wpr -stop * failed with exit code 3.'
         @($output | Where-Object { $_ -is [string] -and $_ -like 'ETL file saved*' }).Count | Should -Be 0
-        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $folder -Filter '*.log').FullName | Should -BeLike 'Error: wpr -stop * failed with exit code 3.'
+        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -BeLike 'Error: wpr -stop * failed with exit code 3.'
         Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
     }
 
@@ -402,7 +439,7 @@ Describe 'Invoke-WPRSensor' {
         $null = New-Item -ItemType Directory -Path $folder
         { Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $folder -ErrorAction Stop } |
             Should -Throw 'An error occurred: Invalid duration format*'
-        $logs = @(Get-ChildItem -LiteralPath $folder -Filter '*.log')
+        $logs = @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log')
         $logs.Count | Should -Be 1
         Get-Content -LiteralPath $logs[0].FullName | Should -BeLike 'Error: Invalid duration format*'
     }
@@ -419,7 +456,7 @@ Describe 'Invoke-WPRSensor' {
         $folder = Join-Path $TestDrive 'whatif-log'
         $null = New-Item -ItemType Directory -Path $folder
         $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $folder -ErrorAction SilentlyContinue -WhatIf
-        @(Get-ChildItem -LiteralPath $folder -Filter '*.log').Count | Should -Be 0
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').Count | Should -Be 0
     }
 
     It 'sets the failure flag when the recording fails' {
@@ -468,11 +505,20 @@ Describe 'Invoke-WPRSensor' {
         $script:WprSessionFailed | Should -Be $false
     }
 
-    It 'writes the error log to a path with brackets literally' {
+    It 'writes the error log to a fixed Tanium directory rather than OutputPath' {
+        $folder = Join-Path $TestDrive 'caller-output'
+        $null = New-Item -ItemType Directory -Path $folder
+        $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $folder -ErrorAction SilentlyContinue
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').Count | Should -Be 1
+        Get-ChildItem -LiteralPath $folder -Filter '*.log' | Should -BeNullOrEmpty
+    }
+
+    It 'writes the error log to the fixed log directory when an OutputPath contains brackets literally' {
         $bracket = Join-Path $TestDrive 'we[2]'
         $null = New-Item -ItemType Directory -Path $bracket
         $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $bracket -ErrorAction SilentlyContinue
-        @(Get-ChildItem -LiteralPath $bracket -Filter '*.log').Count | Should -Be 1
+        Get-ChildItem -LiteralPath $bracket -Filter '*.log' | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').Count | Should -Be 1
     }
 
     It 'performs no recording and prints no progress under -WhatIf with a valid duration' {
@@ -512,7 +558,7 @@ Describe 'Invoke-WPRSensor' {
         $script:WprSessionFailed | Should -Be $true
         @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 1
         @($output | Where-Object { $_ -is [string] -and $_ -like 'Script execution completed*' }).Count | Should -Be 0
-        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $folder -Filter '*.log').FullName | Should -BeLike 'Error: WPR recording was not started*'
+        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -BeLike 'Error: WPR recording was not started*'
         Should -Invoke Start-Process -Times 0 -Exactly
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
     }
@@ -525,6 +571,13 @@ Describe 'Invoke-WPRSensor' {
         $script:WprSessionFailed | Should -Be $false
         @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 0
         Should -Invoke Start-Process -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-WprLogDirectory' {
+    It 'uses the fixed Tanium log root under CommonApplicationData' {
+        $expected = [System.IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData), 'Tanium', 'Logs', 'StartWPRSession')
+        Get-WprLogDirectory | Should -Be $expected
     }
 }
 
@@ -585,6 +638,13 @@ Describe 'Invoke-WPRSensor output path' {
 
     BeforeEach {
         $script:Captured = $null
+        $script:WprTestLogDirectory = Join-Path $TestDrive 'Tanium/Logs/StartWPRSession'
+        $env:ProgramData = $TestDrive
+        if (Test-Path -LiteralPath $script:WprTestLogDirectory) {
+            Remove-Item -LiteralPath $script:WprTestLogDirectory -Recurse -Force
+        }
+        $null = New-Item -ItemType Directory -Path $script:WprTestLogDirectory -Force -ErrorAction Stop
+        Mock Get-WprLogDirectory { $script:WprTestLogDirectory }
         Mock InvokeWPRSession { $script:Captured = $OutputFile }
     }
 
@@ -614,20 +674,20 @@ Describe 'Invoke-WPRSensor output path' {
         Split-Path -Parent $script:Captured | Should -Be (Convert-Path -LiteralPath $dir)
     }
 
-    It 'writes the error log to the native directory for a temporary PowerShell drive' {
+    It 'writes the error log to the fixed log directory for a temporary PowerShell drive' {
         $dir = Join-Path $TestDrive 'log-drive'
         $null = New-Item -ItemType Directory -Path $dir
         $null = New-PSDrive -Name WprTestDrive -PSProvider FileSystem -Root $dir
         try { $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath 'WprTestDrive:\' -ErrorAction SilentlyContinue } finally { Remove-PSDrive -Name WprTestDrive }
-        @(Get-ChildItem -LiteralPath $dir -Filter 'TESTPC_*.log').Count | Should -Be 1
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter 'TESTPC_*.log').Count | Should -Be 1
     }
 
-    It 'writes the error log for a relative output path' {
+    It 'writes the error log to the fixed log directory for a relative output path' {
         $dir = Join-Path $TestDrive 'log-relative'
         $null = New-Item -ItemType Directory -Path $dir
         Push-Location -LiteralPath $TestDrive
         try { $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath 'log-relative' -ErrorAction SilentlyContinue } finally { Pop-Location }
-        @(Get-ChildItem -LiteralPath $dir -Filter 'TESTPC_*.log').Count | Should -Be 1
+        @(Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter 'TESTPC_*.log').Count | Should -Be 1
     }
 
     It 'flags a missing output directory, writes no log and records nothing' {

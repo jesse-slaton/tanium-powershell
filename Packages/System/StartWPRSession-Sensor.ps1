@@ -82,9 +82,10 @@
     operator to check wpr -status and run wpr -cancel if the trace is theirs. This is a known
     limitation: it has not been validated against a real WPR trace.
 
-    The error log is written to OutputPath only when OutputPath is a writable directory; when it
-    is empty, missing, or not a directory, the log cannot be written. In that case the error is
-    still reported on the error stream and the script exits non-zero.
+    Error logs use the fixed location `%ProgramData%\Tanium\Logs\StartWPRSession`, independent of
+    OutputPath. The package creates that directory when needed, subject to ShouldProcess. If the
+    directory cannot be created or written, the logging failure is reported as a warning and the
+    original error is still written to the error stream; the script exits non-zero.
 
     This script changes endpoint state (it starts and stops a WPR trace), so it is a platform
     package, not a sensor, despite the -Sensor file name.
@@ -167,6 +168,17 @@ function Get-NativeDirectoryPath {
     catch {
         $null
     }
+}
+
+function Get-WprLogDirectory {
+    # Fixed endpoint log location per STANDARDS.md R-24. Do not derive package logs from the
+    # caller-selected ETL OutputPath or current working directory.
+    $programData = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($programData)) {
+        $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+    }
+    if ([string]::IsNullOrWhiteSpace($programData)) { return $null }
+    [System.IO.Path]::Combine($programData, 'Tanium', 'Logs', 'StartWPRSession')
 }
 
 function InvokeWPRSession {
@@ -254,7 +266,7 @@ function InvokeWPRSession {
     $stopExitCode = $null
     $stopped = $false
     try {
-        $wprProcess = Start-Process wpr.exe -ArgumentList $wprArguments -WindowStyle Hidden -PassThru
+        $wprProcess = Start-Process wpr.exe -ArgumentList $wprArguments -WindowStyle Hidden -PassThru -ErrorAction Stop
 
         # Reading Handle caches the process handle, so ExitCode is available after the process exits
         # (Windows PowerShell 5.1 returns a null ExitCode for a -PassThru process otherwise).
@@ -390,23 +402,27 @@ function Invoke-WPRSensor {
         $errorMessage = $_.Exception.Message
 
         # Log first, in its own try/catch so a log failure cannot hide the real error or skip the
-        # non-zero exit. Logging before Write-Error (below) means the log is written even when a
-        # caller's ErrorActionPreference is Stop, which makes Write-Error terminate. The log is
-        # only written to an existing FileSystem directory (resolved to its native path): a null,
-        # whitespace, missing, non-directory or non-FileSystem OutputPath has no log location, so
-        # the write is skipped rather than pointed at the current directory or another provider.
+        # non-zero exit. R-24 uses one fixed endpoint path, independent of caller OutputPath/cwd.
+        # Logging before Write-Error means the log is attempted even when ErrorActionPreference is Stop.
         try {
-            $logDirectory = Get-NativeDirectoryPath -Path $OutputPath
+            $logDirectory = Get-WprLogDirectory
             if ($null -ne $logDirectory) {
-                $logFile = [System.IO.Path]::Combine($logDirectory, "${computerName}_$timestamp.log")
-                if ($PSCmdlet.ShouldProcess($logFile, 'Write error log')) {
-                    Add-Content -LiteralPath $logFile -Value "Error: $errorMessage"
-                    Write-Verbose "Error details have been logged to $logFile."
+                if (-not (Test-Path -LiteralPath $logDirectory -PathType Container)) {
+                    if ($PSCmdlet.ShouldProcess($logDirectory, 'Create WPR error log directory')) {
+                        $null = New-Item -ItemType Directory -Path $logDirectory -Force -ErrorAction Stop
+                    }
+                }
+                if (Test-Path -LiteralPath $logDirectory -PathType Container) {
+                    $logFile = [System.IO.Path]::Combine($logDirectory, "${computerName}_$timestamp.log")
+                    if ($PSCmdlet.ShouldProcess($logFile, 'Write error log')) {
+                        Add-Content -LiteralPath $logFile -Value "Error: $errorMessage" -ErrorAction Stop
+                        Write-Verbose "Error details have been logged to $logFile."
+                    }
                 }
             }
         }
         catch {
-            Write-Verbose "Could not write the error log: $($_.Exception.Message)"
+            Write-Warning "Could not write the WPR error log: $($_.Exception.Message)"
         }
 
         Write-Error "An error occurred: $errorMessage"
