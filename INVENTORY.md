@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (179 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (189 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 166 |
+| keep | 167 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 188 |
+| total | 189 |
 
 ## Inventory
 
@@ -209,6 +209,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Packages/System/GetWindows10OSSKU-Package.ps1` | maps the OS SKU number to a friendly name via CIM | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/System/GetWindowsTimeSettings-Package.ps1` | reports the NTP server, poll interval and w32time status as one line | platform package | yes | Complete | none found | keep |
 | `Packages/System/RepairWMI-Package.ps1` | backs up, stops, repairs and restarts the WMI repository | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject/[WMIClass]; org-specific Contoso key; C:\DesktopSupportTools | retire |
+| `Packages/System/StartWPRSession-Sensor.ps1` | starts a WPR recording for a set duration, then stops it and writes the ETL file | platform package | yes | Complete | none found | keep |
 | `Packages/System/TaniumSucks-Package.ps1` | empty stub that writes a placeholder text file | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | empty stub (writes testfile.txt); none else | retire |
 | `Packages/System/parseCBSLOG-Package.ps1` | parses CBS.log for SFC repairs and exports them to CSV | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Templates/RateLimiting-Helpers.ps1` | copy-paste rate-limiting helper functions for platform packages | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
