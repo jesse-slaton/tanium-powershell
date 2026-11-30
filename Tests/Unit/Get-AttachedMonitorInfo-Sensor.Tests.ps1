@@ -74,6 +74,18 @@ Describe 'Get-MonitorInfo' {
         $result[0].MaxResolution | Should -Be '1920x1200'
     }
 
+    It 'reports empty Size, Connection and MaxResolution when those classes return nothing' {
+        Mock Get-CimInstance { } -ParameterFilter { $ClassName -eq 'WmiMonitorBasicDisplayParams' }
+        Mock Get-CimInstance { } -ParameterFilter { $ClassName -eq 'WmiMonitorConnectionParams' }
+        Mock Get-CimInstance { } -ParameterFilter { $ClassName -eq 'WmiMonitorListedSupportedSourceModes' }
+        $result = @(Get-MonitorInfo -Computer 'PC01' -ManufacturerHash @{ HPN = 'HP' })
+        $result.Count | Should -Be 1
+        $result[0].Model | Should -Be 'HP E243i'
+        $result[0].Size | Should -BeNullOrEmpty
+        $result[0].Connection | Should -BeNullOrEmpty
+        $result[0].MaxResolution | Should -BeNullOrEmpty
+    }
+
     It 'reports multiple monitors when Get-CimInstance returns an array' {
         Mock Get-CimInstance {
             @(

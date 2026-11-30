@@ -188,9 +188,13 @@ begin {
             $BasicDisplayParameters = Get-CimInstance -Namespace root\WMI `
                 -ClassName WmiMonitorBasicDisplayParams @CimTarget -OperationTimeoutSec $OperationTimeoutSec `
                 -Filter $filter -ErrorAction SilentlyContinue
-            $a = [System.Math]::Pow($BasicDisplayParameters.MaxHorizontalImageSize / 2.54, 2)
-            $b = [System.Math]::Pow($BasicDisplayParameters.MaxVerticalImageSize / 2.54, 2)
-            [string]$Mon_Size = [System.Math]::Round([System.Math]::Sqrt($a + $b))
+            #An unreadable size class leaves Size empty; the math would turn $null into 0.
+            [string]$Mon_Size = ''
+            if ($BasicDisplayParameters) {
+                $a = [System.Math]::Pow($BasicDisplayParameters.MaxHorizontalImageSize / 2.54, 2)
+                $b = [System.Math]::Pow($BasicDisplayParameters.MaxVerticalImageSize / 2.54, 2)
+                $Mon_Size = [System.Math]::Round([System.Math]::Sqrt($a + $b))
+            }
 
             #Get monitor output ID and lookup friendly name (eg: DisplayPort)
             $ConnectionParameters = Get-CimInstance -Namespace root\WMI `
@@ -206,7 +210,11 @@ begin {
                 Select-Object -ExpandProperty MonitorSourceModes |
                 Sort-Object -Property { $_.HorizontalActivePixels * $_.VerticalActivePixels } -Descending |
                 Select-Object -First 1
-            $Mon_Max_Resolution = "$($maxres.HorizontalActivePixels)x$($maxres.VerticalActivePixels)"
+            #An unreadable resolution class leaves MaxResolution empty rather than 'x'.
+            $Mon_Max_Resolution = ''
+            if ($maxres) {
+                $Mon_Max_Resolution = "$($maxres.HorizontalActivePixels)x$($maxres.VerticalActivePixels)"
+            }
 
             #Grabs respective data and converts it from ASCII encoding and removes any trailing ASCII null values
             If ($Monitor.UserFriendlyNameLength -gt 0) {
