@@ -146,6 +146,12 @@ Describe 'Test-TrackedCharacters encoding policy' {
         $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
+    It 'reports 3D D8 00 DE FD FF 00 01 as unresolved: a literal U+FFFD is not a bad decode' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'fffd.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE, 0xFD, 0xFF, 0x00, 0x01) })
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'fffd\.txt' -Because $r.Text
+    }
+
     It 'skips D8 D8 as binary: it decodes to replacement characters in both byte orders' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'surrogate.bin' = [byte[]]@(0xD8, 0xD8) })
         $r.Code | Should -Be 0 -Because $r.Text
