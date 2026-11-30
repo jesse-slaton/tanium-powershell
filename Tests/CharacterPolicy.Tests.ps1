@@ -117,19 +117,6 @@ Describe 'Test-TrackedCharacters rejects' {
         $r.Text | Should -Match 'u16be\.txt:2:1 U\+200B ' -Because $r.Text
     }
 
-    It 'decodes a BOM-less UTF-16 LE file' {
-        $bytes = [System.Text.Encoding]::Unicode.GetBytes("plain ascii text here`n" + (Get-Text 0x2713) + "`n")
-        $r = Invoke-Checker (New-FixtureRepo @{ 'nobom.txt' = $bytes })
-        $r.Code | Should -Be 1 -Because $r.Text
-        $r.Text | Should -Match 'nobom\.txt:2:1 U\+2713 ' -Because $r.Text
-    }
-
-    It 'decodes a BOM-less UTF-16 BE file' {
-        $bytes = [System.Text.Encoding]::BigEndianUnicode.GetBytes("plain ascii text here`n" + (Get-Text 0x00A0) + "`n")
-        $r = Invoke-Checker (New-FixtureRepo @{ 'nobombe.txt' = $bytes })
-        $r.Text | Should -Match 'nobombe\.txt:2:1 U\+00A0 ' -Because $r.Text
-    }
-
     It 'rejects typographic characters in a fenced code block of a Markdown file' {
         $text = "Prose with " + (Get-Text 0x2014) + " is fine.`n``````powershell`n`$a = " + (Get-Text 0x201C) + "`n```````n"
         $r = Invoke-Checker (New-FixtureRepo @{ 'doc.md' = (ConvertTo-Utf8 $text) })
@@ -145,28 +132,76 @@ Describe 'Test-TrackedCharacters rejects' {
     }
 }
 
-Describe 'Test-TrackedCharacters decoding without a byte order mark' {
-    # The encoding is not inferred from where the NUL bytes fall: every plausible decoding is
-    # scanned. These files defeat a parity heuristic.
-    It 'finds an emoji in a BOM-less UTF-16 LE file whose only NUL is at an even offset' {
-        # U+1F600 as UTF-16 LE is 3D D8 00 DE: one NUL, at index 2.
-        $r = Invoke-Checker (New-FixtureRepo @{ 'le.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE) })
-        $r.Code | Should -Be 1 -Because $r.Text
-        $r.Text | Should -Match 'le\.txt:1:1 U\+1F600 ' -Because $r.Text
+Describe 'Test-TrackedCharacters encoding policy' {
+    # No byte order mark means strict UTF-8; valid UTF-8 with a control character is an unresolved
+    # encoding (probably BOM-less UTF-16): never scanned, always exit 2.
+    It 'exits 2 and names the file for <Name>' -ForEach @(
+        @{ Name = 'BOM-less UTF-16 BE U+2600 (26 00, which LE reads as an ampersand)'; Bytes = [byte[]]@(0x26, 0x00) }
+        @{ Name = 'BOM-less UTF-16 BE U+2014 (20 14)'; Bytes = [byte[]]@(0x20, 0x14) }
+        @{ Name = 'BOM-less UTF-16 LE ASCII text'; Bytes = [System.Text.Encoding]::Unicode.GetBytes("a & b`n") }
+    ) {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'enc.txt' = $Bytes })
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'enc\.txt' -Because $r.Text
+        $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
-    It 'finds an em dash in a BOM-less UTF-16 BE file that holds no NUL' {
-        # U+2014 as UTF-16 BE is 20 14: no NUL, and valid UTF-8 only as a space plus a control.
-        $r = Invoke-Checker (New-FixtureRepo @{ 'be.txt' = [byte[]]@(0x20, 0x14) })
-        $r.Code | Should -Be 1 -Because $r.Text
-        $r.Text | Should -Match 'be\.txt:1:1 U\+2014 ' -Because $r.Text
-    }
-
-    It 'does not invent hits from a BOM-less UTF-16 LE file that holds an ampersand' {
-        # Read as big endian, the '&' unit is U+2600, an emoji; the ASCII-count tie-break drops it.
-        $bytes = [System.Text.Encoding]::Unicode.GetBytes("a & b`n")
-        $r = Invoke-Checker (New-FixtureRepo @{ 'amp.txt' = $bytes })
+    It 'skips BOM-less UTF-16 LE U+1F600 (3D D8 00 DE) as binary: it is not valid UTF-8' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'enc.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE) })
         $r.Code | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Match 'skipped .*enc\.txt' -Because $r.Text
+    }
+
+    It 'reports every hit and every unresolved file, then exits 2' {
+        $repo = New-FixtureRepo @{
+            'hit.ps1' = (ConvertTo-Utf8 ('$a = "' + (Get-Text 0x1F600) + "`"`n"))
+            'u16.txt' = [byte[]]@(0x26, 0x00)
+        }
+        $r = Invoke-Checker $repo
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'hit\.ps1:1:7 U\+1F600 ' -Because $r.Text
+        $r.Text | Should -Match 'u16\.txt' -Because $r.Text
+    }
+
+    It 'scans a UTF-16 LE file with a BOM that holds an emoji and exits 1' {
+        $bytes = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes((Get-Text 0x1F600) + "`n")
+        $r = Invoke-Checker (New-FixtureRepo @{ 'bom16.txt' = $bytes })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'bom16\.txt:1:2 U\+1F600 ' -Because $r.Text
+    }
+
+    It 'scans a UTF-8 file with a BOM and a form feed instead of skipping it' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'ff.txt' = (ConvertTo-Utf8 "page one`f`npage two`n" $true) })
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
+
+    It 'still finds a hit in a file with a form feed' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'ff.txt' = (ConvertTo-Utf8 ("one`f`n" + (Get-Text 0x00A0) + "`n") $true) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'ff\.txt:2:1 U\+00A0 ' -Because $r.Text
+    }
+}
+
+Describe 'Test-TrackedCharacters tracked names and a leading BOM' {
+    It 'rejects typographic characters in a fence that is the first line after a BOM' {
+        $fence = '`' * 3
+        $text = $fence + "`n" + (Get-Text 0x2014) + "`n" + $fence + "`n"
+        $r = Invoke-Checker (New-FixtureRepo @{ 'doc.md' = (ConvertTo-Utf8 $text $true) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'doc\.md:2:1 U\+2014 ' -Because $r.Text
+    }
+
+    It 'scans a tracked file whose name contains a newline' {
+        $repo = Join-Path $TestDrive 'newline-repo'
+        [void](New-Item -ItemType Directory -Path $repo)
+        & git -C $repo init -q
+        $name = "bad`nname.txt"
+        try { [System.IO.File]::WriteAllBytes((Join-Path $repo $name), (ConvertTo-Utf8 ('x' + (Get-Text 0x00A0) + "`n"))) }
+        catch { Set-ItResult -Skipped -Because "the filesystem rejects a file name with a newline: $($_.Exception.Message)"; return }
+        & git -C $repo add -A
+        $r = Invoke-Checker $repo
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'U\+00A0' -Because $r.Text
     }
 }
 

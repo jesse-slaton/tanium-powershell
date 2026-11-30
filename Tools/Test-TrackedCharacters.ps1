@@ -4,14 +4,21 @@
     Rejects emoji and search-hostile characters in tracked files (issue #64).
 
 .DESCRIPTION
-    Lists the tracked files with git ls-files, decodes each text file (UTF-8 with or without a
-    BOM, and UTF-16 with or without a BOM, so a UTF-16 file is never silently skipped; without a
-    BOM every plausible decoding is scanned), skips binary files, and reports every disallowed character as
+    Lists the tracked files with git ls-files, decodes each text file, skips binary files, and
+    reports every disallowed character as
 
         path:line:col U+XXXX <name>
 
     followed by one fix hint per kind of hit. Exits 1 when there is any hit, 0 when clean, and 2
-    when the check itself cannot run (git failure, unreadable configuration).
+    when the check itself cannot run (git failure, unreadable configuration) or a file's encoding
+    cannot be resolved.
+
+    Encoding policy: a UTF-16 byte order mark pins the decoding; a UTF-8 byte order mark is kept
+    as U+FEFF (the mid-file BOM rule needs it); with no byte order mark the file is strict UTF-8,
+    and bytes that are not valid UTF-8 are binary and skipped. Valid UTF-8 that holds a control
+    character other than tab, LF, FF or CR, or any of U+007F..U+009F, is probably UTF-16 without
+    a byte order mark: it is not scanned, it is reported as unresolved, and the run exits 2 after
+    reporting every hit and every unresolved file (the fix is a UTF-16 BOM or UTF-8).
 
     Rejected in every tracked file, with no allowlist for the character kinds:
       - emoji: any code point with the Unicode Emoji_Presentation or Extended_Pictographic
@@ -172,61 +179,64 @@ function Get-CharacterProblem {
     return $null
 }
 
-function Test-PlausibleText {
-    # True when a decoding looks like text: no U+FFFD (the replacement for an invalid sequence),
-    # no unpaired surrogate, and no control character other than tab, CR and LF.
-    param ([string]$Text)
-    $implausible = '[\uFFFD\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
-    return -not [regex]::IsMatch($Text, $implausible)
-}
-
 function ConvertFrom-FileBytes {
-    # Decodes file bytes to candidate texts and returns them as a string[]; an empty array means a
-    # binary file. The byte order mark, when present, pins one decoding and is kept as U+FEFF at
-    # index 0 so the BOM rule can see it. Without a BOM the encoding is not guessed from the byte
-    # pattern: the bytes are decoded as strict UTF-8, UTF-16 LE and UTF-16 BE, every decoding that
-    # is plausible text is kept, and the caller scans them all. When a decoding holds more ASCII
-    # code points than another, the others are dropped: text read with the wrong encoding is a
-    # soup of CJK-range characters, and without this tie-break an ASCII file would "decode" to
-    # false emoji hits (a UTF-16 unit made of '&' and a byte reads as U+26xx).
+    # Decodes file bytes under an explicit policy and returns @{ Status; Text; Reason }, where
+    # Status is 'text' (scan Text), 'binary' (skip) or 'unresolved' (the encoding cannot be
+    # decided; Reason says why). The policy:
+    #   - a UTF-16 byte order mark (FF FE or FE FF) pins the decoding;
+    #   - otherwise the bytes are decoded as strict UTF-8, and a UTF-8 byte order mark is kept
+    #     as U+FEFF at index 0 so the BOM rule can see it;
+    #   - bytes that are not valid UTF-8 are binary;
+    #   - valid UTF-8 that holds a control character other than tab, LF, FF or CR, or any of
+    #     U+007F..U+009F, is unresolved: that is the signature of UTF-16 without a byte order
+    #     mark (Tests/TestHelpers.psm1 uses the same test), and guessing the byte order would
+    #     miss characters.
     param ([byte[]]$Bytes)
 
     $n = $Bytes.Length
-    if ($n -eq 0) { return , [string[]]@('') }
-
-    if ($n -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
-        return , [string[]]@([System.Text.Encoding]::Unicode.GetString($Bytes, 0, $n - ($n % 2)))
-    }
-    if ($n -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) {
-        return , [string[]]@([System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $n - ($n % 2)))
-    }
-
-    $candidates = New-Object 'System.Collections.Generic.List[string]'
-
-    # Strict UTF-8: invalid bytes throw, and that decoding is not a candidate. GetString keeps an
-    # EF BB BF prefix as U+FEFF, which is what the BOM rule wants.
-    $strict = New-Object System.Text.UTF8Encoding($false, $true)
-    try { $candidates.Add($strict.GetString($Bytes)) } catch { Write-Verbose 'not valid UTF-8' }
+    if ($n -eq 0) { return @{ Status = 'text'; Text = ''; Reason = $null } }
 
     $even = $n - ($n % 2)
-    $candidates.Add([System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even))
-    $candidates.Add([System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even))
-
-    $plausible = New-Object 'System.Collections.Generic.List[string]'
-    $ascii = New-Object 'System.Collections.Generic.List[int]'
-    foreach ($c in $candidates) {
-        if (-not (Test-PlausibleText -Text $c)) { continue }
-        $plausible.Add($c)
-        $ascii.Add($c.Length - [regex]::Matches($c, '[^\x00-\x7F]').Count)
+    if ($n -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
+        return @{ Status = 'text'; Text = [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even); Reason = $null }
     }
-    if ($plausible.Count -eq 0) { return , [string[]]@() }
-
-    $most = ($ascii | Measure-Object -Maximum).Maximum
-    $kept = New-Object 'System.Collections.Generic.List[string]'
-    for ($i = 0; $i -lt $plausible.Count; $i++) {
-        if ($ascii[$i] -eq $most) { $kept.Add($plausible[$i]) }
+    if ($n -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) {
+        return @{ Status = 'text'; Text = [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even); Reason = $null }
     }
-    return , $kept.ToArray()
+
+    # Strict UTF-8: invalid bytes throw. GetString keeps an EF BB BF prefix as U+FEFF.
+    $strict = New-Object System.Text.UTF8Encoding($false, $true)
+    try { $text = $strict.GetString($Bytes) }
+    catch { return @{ Status = 'binary'; Text = $null; Reason = 'not valid UTF-8' } }
+
+    if ([regex]::IsMatch($text, '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F]')) {
+        return @{ Status = 'unresolved'; Text = $null; Reason = 'valid UTF-8 but holds a control character other than tab, LF, FF or CR (UTF-16 without a byte order mark?)' }
+    }
+    return @{ Status = 'text'; Text = $text; Reason = $null }
+}
+
+function Get-TrackedFile {
+    # Runs git ls-files -z through System.Diagnostics.Process and splits the raw stdout bytes on
+    # NUL. PowerShell's own capture of native output splits it into lines, which would cut a
+    # tracked name that contains a newline into two paths.
+    param ([string]$RepoRoot)
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'git'
+    $psi.Arguments = '-C "' + ($RepoRoot -replace '(\\+)$', '$1$1') + '" ls-files -z'
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $buffer = New-Object System.IO.MemoryStream
+    $proc.StandardOutput.BaseStream.CopyTo($buffer)
+    $proc.WaitForExit()
+    $errText = $errTask.Result
+    if ($proc.ExitCode -ne 0) { throw "git ls-files failed with exit code $($proc.ExitCode) in '$RepoRoot': $($errText.Trim())" }
+    $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.ToArray())
+    return @($text -split "`0" | Where-Object { $_ })
 }
 
 function Get-AllowGlobProblem {
@@ -328,7 +338,10 @@ function Find-DisallowedCharacter {
         $inFence = New-Object 'System.Collections.Generic.List[bool]'
         $fenceChar = $null
         $fenceLen = 0
-        foreach ($line in ($Text -split "`n")) {
+        $fenceLines = @($Text -split "`n")
+        # The decoder keeps a leading byte order mark as U+FEFF; it is not part of the first line.
+        if ($fenceLines[0].Length -gt 0 -and $fenceLines[0][0] -eq [char]0xFEFF) { $fenceLines[0] = $fenceLines[0].Substring(1) }
+        foreach ($line in $fenceLines) {
             if ($null -ne $fenceChar) {
                 $isClose = $line -match '^ {0,3}(?<run>`{3,}|~{3,})[ \t\r]*$' -and
                     $Matches['run'][0] -eq $fenceChar -and $Matches['run'].Length -ge $fenceLen
@@ -379,9 +392,7 @@ function Find-DisallowedCharacter {
 function Invoke-CharacterCheck {
     param ([string]$RepoRoot, [string]$AllowPath)
 
-    $raw = & git -C $RepoRoot ls-files -z
-    if ($LASTEXITCODE -ne 0) { throw "git ls-files failed with exit code $LASTEXITCODE in '$RepoRoot'." }
-    $files = @(($raw -join '') -split "`0" | Where-Object { $_ })
+    $files = @(Get-TrackedFile -RepoRoot $RepoRoot)
     if ($files.Count -eq 0) { throw "git ls-files returned no files in '$RepoRoot', so there is nothing to check." }
 
     $excludes = @()
@@ -392,6 +403,7 @@ function Invoke-CharacterCheck {
 
     $hits = New-Object 'System.Collections.Generic.List[object]'
     $skipped = New-Object 'System.Collections.Generic.List[string]'
+    $unresolved = New-Object 'System.Collections.Generic.List[string]'
     foreach ($relative in $files) {
         $normal = $relative -replace '\\', '/'
         $isExcluded = $false
@@ -402,19 +414,13 @@ function Invoke-CharacterCheck {
         # A tracked path with no file (deleted in the work tree, or a submodule) has nothing to scan.
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
 
-        $bytes = [System.IO.File]::ReadAllBytes($full)
-        $texts = ConvertFrom-FileBytes -Bytes $bytes
-        if ($texts.Count -eq 0) { $skipped.Add($normal); continue }
+        $decoded = ConvertFrom-FileBytes -Bytes ([System.IO.File]::ReadAllBytes($full))
+        if ($decoded.Status -eq 'binary') { $skipped.Add($normal); continue }
+        if ($decoded.Status -eq 'unresolved') { $unresolved.Add($normal); continue }
         $isMarkdown = $normal -match '(?i)\.(md|markdown)$'
-        # Every plausible decoding is scanned; the same hit seen in two decodings is reported once.
-        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
-        foreach ($text in $texts) {
-            foreach ($h in (Find-DisallowedCharacter -Text $text -Path $normal -IsMarkdown $isMarkdown)) {
-                if ($seen.Add(('{0}:{1}:{2}' -f $h.Line, $h.Column, $h.CodePoint))) { $hits.Add($h) }
-            }
-        }
+        foreach ($h in (Find-DisallowedCharacter -Text $decoded.Text -Path $normal -IsMarkdown $isMarkdown)) { $hits.Add($h) }
     }
-    return [pscustomobject]@{ Hits = $hits.ToArray(); Skipped = $skipped.ToArray(); Count = $files.Count }
+    return [pscustomobject]@{ Hits = $hits.ToArray(); Skipped = $skipped.ToArray(); Unresolved = $unresolved.ToArray(); Count = $files.Count }
 }
 
 # Dot-sourcing (the tests do) loads the functions and runs nothing.
@@ -444,6 +450,9 @@ foreach ($path in $result.Skipped) { Write-Host "skipped (binary or not text): $
 foreach ($h in $result.Hits) {
     Write-Host ('{0}:{1}:{2} {3} {4}' -f $h.Path, $h.Line, $h.Column, $h.CodePoint, $h.Name)
 }
+foreach ($path in $result.Unresolved) {
+    Write-Host ('unresolved encoding: {0}: valid UTF-8 but holds a control character, so it is probably UTF-16 without a byte order mark; add a UTF-16 byte order mark or convert it to UTF-8' -f $path)
+}
 if ($result.Hits.Count -gt 0) {
     Write-Host ''
     foreach ($kind in ($result.Hits | ForEach-Object { $_.Kind } | Sort-Object -Unique)) {
@@ -451,7 +460,11 @@ if ($result.Hits.Count -gt 0) {
     }
     Write-Host ('{0} disallowed character(s) in {1} file(s), out of {2} tracked file(s). Vendored or fixture paths go in .emoji-allow.toml.' -f
         $result.Hits.Count, @($result.Hits | ForEach-Object { $_.Path } | Sort-Object -Unique).Count, $result.Count)
-    exit 1
 }
+if ($result.Unresolved.Count -gt 0) {
+    [Console]::Error.WriteLine(('Test-TrackedCharacters: {0} file(s) with an unresolved encoding were not scanned.' -f $result.Unresolved.Count))
+    exit 2
+}
+if ($result.Hits.Count -gt 0) { exit 1 }
 Write-Host ('Test-TrackedCharacters: {0} tracked file(s) checked, no disallowed characters.' -f $result.Count)
 exit 0
