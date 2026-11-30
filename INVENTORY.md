@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (189 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (185 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 167 |
+| keep | 163 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 189 |
+| total | 185 |
 
 ## Inventory
 
@@ -119,11 +119,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Admin/Software/TaniumClientDeploySoftwareBundle/Get-TaniumClientDeploySoftwareBundle-Package.ps1` | queries Deploy software bundles from the SQLite database | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Admin/Software/TaniumClientDeploySoftwarePackage/Get-TaniumClientDeploySoftwarePackage-Package.ps1` | queries Deploy software packages from the SQLite database | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1` | fetches Windows updates from MS Update Catalog and generates Tanium Deploy packages | admin/API script | no | Complete | none found | keep |
-| `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Install-7-Zip.ps1` | generated Tanium Deploy install script for 7-Zip 25.01 | deploy package | yes | missing EXAMPLE, NOTES | none found | keep |
-| `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Remove-7-Zip.ps1` | generated Tanium Deploy remove script for 7-Zip 25.01 | deploy package | yes | missing EXAMPLE, NOTES | none found | keep |
 | `Admin/Software/WinGetPackage/Get-WinGetPackage.ps1` | fetches WinGet package info and generates Tanium Deploy packages | admin/API script | no | missing PARAMETER | none found | keep |
-| `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Install-Windows Notepad.ps1` | generated Tanium Deploy install script for Windows Notepad (MSIX) | deploy package | yes | missing EXAMPLE | none found | keep |
-| `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Remove-Windows Notepad.ps1` | generated Tanium Deploy remove script for Windows Notepad (MSIX) | deploy package | yes | missing EXAMPLE | none found | keep |
 | `Admin/System/Invoke-TaniumClientPatchPostUpgradePatchDeployment-Package.ps1` | removes action lock, starts Patch, forces a scan and creates a deployment | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Archive/Deploy-Packages/Invoke-Win10Upgrade/Invoke-Win10Upgrade-Package.ps1` | Tanium Deploy wrapper running a Windows 10 in-place upgrade (Part 3) | archive (deploy package) | yes | n/a | 5.1-only Get-WmiObject; already in Archive/ (legacy Win10 IPU); signed | retire |
 | `Modules/TaniumClient.psm1` | dot-sources all .ps1 under Modules/ recursively (leftover module loader) | module | no | n/a | none found | keep |
