@@ -1,0 +1,345 @@
+#Requires -Version 5.1
+# Tests for the repository git hooks (issue #37). Every test works in a throwaway repository
+# under $TestDrive with an isolated global git config, so no hook is ever installed into a real
+# repository and the user's own global hooks never run. The hooks are run by a child pwsh.
+
+BeforeDiscovery {
+    $script:HasPython = [bool](Get-Command -Name python3, python -CommandType Application -ErrorAction SilentlyContinue)
+}
+
+BeforeAll {
+    $script:SourceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
+    if (-not (Get-Command -Name pwsh -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'pwsh (PowerShell 7) must be on PATH: the git hooks run under it.'
+    }
+    if (-not (Get-Command -Name git -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'git must be on PATH.'
+    }
+
+    # Isolate git: an empty global config and no system config. The real global core.hooksPath
+    # (and its credential scan) must not run for the throwaway repositories.
+    $script:SavedEnv = @{
+        GIT_CONFIG_GLOBAL = $env:GIT_CONFIG_GLOBAL
+        GIT_CONFIG_NOSYSTEM = $env:GIT_CONFIG_NOSYSTEM
+    }
+    $script:GlobalConfig = Join-Path $TestDrive 'global.gitconfig'
+    Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
+    $env:GIT_CONFIG_GLOBAL = $script:GlobalConfig
+    $env:GIT_CONFIG_NOSYSTEM = '1'
+
+    $script:RepoCounter = 0
+
+    function script:Invoke-Git {
+        param ([string]$Repo, [string[]]$GitArgs)
+        $out = & git -C $Repo @GitArgs 2>&1 | ForEach-Object { "$_" }
+        [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+    }
+
+    function script:New-HookRepo {
+        $script:RepoCounter++
+        $repo = Join-Path $TestDrive "repo$($script:RepoCounter)"
+        [void](New-Item -ItemType Directory -Path $repo)
+        [void](Invoke-Git $repo @('init', '-q'))
+        [void](Invoke-Git $repo @('config', 'user.email', 'test@example.invalid'))
+        [void](Invoke-Git $repo @('config', 'user.name', 'Hook Test'))
+        [void](New-Item -ItemType Directory -Path (Join-Path $repo 'Tests'))
+        Copy-Item -LiteralPath (Join-Path $script:SourceRoot 'Tools') -Destination $repo -Recurse
+        foreach ($f in 'TestHelpers.psm1', 'Install-TestDependencies.ps1') {
+            Copy-Item -LiteralPath (Join-Path $script:SourceRoot "Tests/$f") -Destination (Join-Path $repo 'Tests')
+        }
+        $repo
+    }
+
+    function script:Install-Hooks {
+        param ([string]$Repo, [string[]]$Extra = @())
+        $out = & pwsh -NoProfile -File (Join-Path $Repo 'Tools/Install-GitHooks.ps1') @Extra 2>&1 | ForEach-Object { "$_" }
+        [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+    }
+
+    function script:Invoke-FixCommand {
+        # Runs the printed fix command from the repository top, as a user would.
+        param ([string]$Repo)
+        Push-Location -LiteralPath $Repo
+        try { & pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix 2>&1 | ForEach-Object { "$_" } }
+        finally { Pop-Location }
+    }
+
+    function script:Write-RepoFile {
+        param ([string]$Repo, [string]$Name, [byte[]]$Bytes)
+        $path = Join-Path $Repo $Name
+        [void](New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force)
+        [System.IO.File]::WriteAllBytes($path, $Bytes)
+    }
+
+    function script:ConvertTo-Bytes {
+        param ([string]$Text, [bool]$Bom = $false)
+        $enc = New-Object System.Text.UTF8Encoding -ArgumentList $Bom
+        $body = $enc.GetBytes($Text)
+        if ($Bom) { [byte[]]@(0xEF, 0xBB, 0xBF) + $body } else { $body }
+    }
+
+    $script:BadFormat = "function Get-Thing{`nWrite-Output 1`n}`n"
+    $script:GoodFormat = "function Get-Thing {`n    Write-Output 1`n}`n"
+}
+
+AfterAll {
+    foreach ($key in $script:SavedEnv.Keys) {
+        if ($null -eq $script:SavedEnv[$key]) { Remove-Item -Path "Env:$key" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$key" -Value $script:SavedEnv[$key] }
+    }
+}
+
+Describe 'Install-GitHooks.ps1' {
+    It 'installs executable pre-commit and pre-push shims in the git common dir' {
+        $repo = New-HookRepo
+        $r = Install-Hooks $repo
+        $r.Code | Should -Be 0
+        foreach ($name in 'pre-commit', 'pre-push') {
+            $hook = Join-Path $repo ".git/hooks/$name"
+            Test-Path -LiteralPath $hook | Should -BeTrue
+            $text = [System.IO.File]::ReadAllText($hook)
+            $text | Should -Match 'tanium-powershell hook shim'
+            $text | Should -Not -Match "`r"
+            $text | Should -Match "Tools/Hooks/$name\.ps1"
+            if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
+                ([System.IO.File]::GetUnixFileMode($hook) -band [System.IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
+            }
+        }
+    }
+
+    It 'is idempotent on a managed shim' {
+        $repo = New-HookRepo
+        (Install-Hooks $repo).Code | Should -Be 0
+        $before = [System.IO.File]::ReadAllText((Join-Path $repo '.git/hooks/pre-commit'))
+        (Install-Hooks $repo).Code | Should -Be 0
+        [System.IO.File]::ReadAllText((Join-Path $repo '.git/hooks/pre-commit')) | Should -Be $before
+    }
+
+    It 'refuses an unmanaged hook, and -Force backs it up' {
+        $repo = New-HookRepo
+        $hook = Join-Path $repo '.git/hooks/pre-commit'
+        [System.IO.File]::WriteAllText($hook, "#!/bin/sh`nexit 0`n")
+        $r = Install-Hooks $repo
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'already exists'
+        [System.IO.File]::ReadAllText($hook) | Should -Be "#!/bin/sh`nexit 0`n"
+        (Install-Hooks $repo @('-Force')).Code | Should -Be 0
+        @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.bak-*').Count | Should -Be 1
+        [System.IO.File]::ReadAllText($hook) | Should -Match 'tanium-powershell hook shim'
+    }
+
+    It '-Uninstall removes only managed shims' {
+        $repo = New-HookRepo
+        (Install-Hooks $repo).Code | Should -Be 0
+        [System.IO.File]::WriteAllText((Join-Path $repo '.git/hooks/pre-push'), "#!/bin/sh`nexit 0`n")
+        (Install-Hooks $repo @('-Uninstall')).Code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-commit') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeTrue
+    }
+
+    It '-WhatIf writes nothing' {
+        $repo = New-HookRepo
+        (Install-Hooks $repo @('-WhatIf')).Code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-commit') | Should -BeFalse
+    }
+
+    It 'installs into the common dir when run from a linked worktree checkout' {
+        $repo = New-HookRepo
+        [void](Invoke-Git $repo @('add', '-A'))
+        (Invoke-Git $repo @('commit', '-q', '-m', 'seed')).Code | Should -Be 0
+        $wt = Join-Path $TestDrive 'linked-wt'
+        (Invoke-Git $repo @('worktree', 'add', '-q', $wt, '-b', 'wt-branch')).Code | Should -Be 0
+        (Install-Hooks $wt).Code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-commit') | Should -BeTrue
+    }
+
+    It 'never writes git config (static check of every git config call)' {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:SourceRoot 'Tools/Install-GitHooks.ps1'), [ref]$tokens, [ref]$errors)
+        $calls = $ast.FindAll({
+                param ($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'git' -and
+                ($n.CommandElements.Extent.Text -contains 'config')
+            }, $true)
+        @($calls).Count | Should -BeGreaterThan 0
+        foreach ($call in $calls) { $call.Extent.Text | Should -Match '--get\b' }
+    }
+
+    Context 'core.hooksPath is left untouched' {
+        It 'is unchanged when no hooksPath is set' {
+            $repo = New-HookRepo
+            $before = (Invoke-Git $repo @('config', '--show-origin', '--get-all', 'core.hooksPath')).Text
+            $beforeLocal = (Invoke-Git $repo @('config', '--local', '--list')).Text
+            (Install-Hooks $repo).Code | Should -Be 0
+            (Invoke-Git $repo @('config', '--show-origin', '--get-all', 'core.hooksPath')).Text | Should -Be $before
+            (Invoke-Git $repo @('config', '--local', '--list')).Text | Should -Be $beforeLocal
+            (Invoke-Git $repo @('config', '--local', '--get', 'core.hooksPath')).Code | Should -Not -Be 0
+        }
+
+        It 'is unchanged with a global hooksPath, and the repo hook still runs through its chain' {
+            $repo = New-HookRepo
+            $globalHooks = Join-Path $TestDrive 'global-hooks'
+            [void](New-Item -ItemType Directory -Path $globalHooks)
+            $stub = Join-Path $globalHooks 'pre-commit'
+            [System.IO.File]::WriteAllText($stub, "#!/bin/sh`nh=`"`$(git rev-parse --git-common-dir)/hooks/pre-commit`"`n[ -x `"`$h`" ] && exec `"`$h`" `"`$@`"`nexit 0`n")
+            if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
+                [System.IO.File]::SetUnixFileMode($stub, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+            }
+            $hooksPathValue = $globalHooks -replace '\\', '/'
+            Set-Content -LiteralPath $script:GlobalConfig -Value "[core]`n`thooksPath = $hooksPathValue" -Encoding ascii
+            try {
+                $before = (Invoke-Git $repo @('config', '--show-origin', '--get-all', 'core.hooksPath')).Text
+                $before | Should -Match 'global-hooks'
+                $beforeLocal = (Invoke-Git $repo @('config', '--local', '--list')).Text
+                $r = Install-Hooks $repo
+                $r.Code | Should -Be 0
+                $r.Text | Should -Match 'core.hooksPath is set'
+                (Invoke-Git $repo @('config', '--show-origin', '--get-all', 'core.hooksPath')).Text | Should -Be $before
+                (Invoke-Git $repo @('config', '--local', '--list')).Text | Should -Be $beforeLocal
+
+                Write-RepoFile $repo 'bad.ps1' (ConvertTo-Bytes $script:BadFormat)
+                [void](Invoke-Git $repo @('add', 'bad.ps1'))
+                (Invoke-Git $repo @('commit', '-q', '-m', 'bad')).Code | Should -Not -Be 0
+            }
+            finally {
+                Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
+            }
+        }
+    }
+}
+
+Describe 'pre-commit hook' {
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        (Install-Hooks $script:Repo).Code | Should -Be 0
+    }
+
+    It 'refuses a misformatted staged file, prints the fix and bypass lines once, and passes after the fix' {
+        Write-RepoFile $script:Repo 'Sensors/Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'Sensors/Foo\.ps1: formatting differs'
+        ([regex]::Matches($r.Text, 'pre-commit\.ps1 -Fix')).Count | Should -Be 1
+        ([regex]::Matches($r.Text, 'git commit --no-verify')).Count | Should -Be 1
+
+        $fix = Invoke-FixCommand $script:Repo
+        $LASTEXITCODE | Should -Be 0
+        ($fix -join "`n") | Should -Match 'reformatted Sensors/Foo\.ps1'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Sensors/Foo.ps1')) | Should -Be $script:GoodFormat
+        [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')).Code | Should -Be 0
+    }
+
+    It 'passes a clean staged file' {
+        Write-RepoFile $script:Repo 'Sensors/Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')).Code | Should -Be 0
+    }
+
+    It 'passes without checking when only non-PowerShell files are staged' {
+        Write-RepoFile $script:Repo 'notes.md' (ConvertTo-Bytes "# notes`n")
+        [void](Invoke-Git $script:Repo @('add', 'notes.md'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'notes')).Code | Should -Be 0
+    }
+
+    It 'refuses a staged UTF-16LE file with the encoding helper reason' {
+        $bytes = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes($script:GoodFormat)
+        Write-RepoFile $script:Repo 'u16.ps1' $bytes
+        [void](Invoke-Git $script:Repo @('add', 'u16.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'u16')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'u16\.ps1: encoding: UTF-16LE byte order mark'
+    }
+
+    It 'refuses BOM-less non-ASCII UTF-8 and accepts the same text with a BOM' {
+        $text = "function Get-Thing {`n    Write-Output 'caf$([char]0xE9)'`n}`n"
+        Write-RepoFile $script:Repo 'nobom.ps1' (ConvertTo-Bytes $text $false)
+        [void](Invoke-Git $script:Repo @('add', 'nobom.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'nobom')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'nobom\.ps1: encoding: non-ASCII UTF-8 text without a byte order mark'
+
+        Write-RepoFile $script:Repo 'nobom.ps1' (ConvertTo-Bytes $text $true)
+        [void](Invoke-Git $script:Repo @('add', 'nobom.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'bom')).Code | Should -Be 0
+    }
+
+    It 'judges the staged content, not the working tree' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'staged is clean')).Code | Should -Be 0
+    }
+
+    It '-Fix refuses a file whose working copy differs from the staged one' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes ($script:BadFormat + "# more`n"))
+        $fix = Invoke-FixCommand $script:Repo
+        ($fix -join "`n") | Should -Match 'unstaged changes'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be ($script:BadFormat + "# more`n")
+    }
+
+    It 'fails loudly when the pinned analyzer version cannot be found' {
+        $deps = Join-Path $script:Repo 'Tests/Install-TestDependencies.ps1'
+        $text = [System.IO.File]::ReadAllText($deps) -replace "\[version\]\`$ScriptAnalyzerVersion = '[0-9.]+'", "[version]`$ScriptAnalyzerVersion = '0.0.1'"
+        [System.IO.File]::WriteAllText($deps, $text)
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'PSScriptAnalyzer 0\.0\.1 is not installed'
+    }
+}
+
+Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        $script:PushHook = Join-Path $script:Repo 'Tools/Hooks/pre-push.ps1'
+        $script:SavedRunner = $env:TANIUM_GATE_RUNNER
+    }
+    AfterEach {
+        if ($null -eq $script:SavedRunner) { Remove-Item Env:TANIUM_GATE_RUNNER -ErrorAction SilentlyContinue }
+        else { $env:TANIUM_GATE_RUNNER = $script:SavedRunner }
+    }
+
+    It 'passes when the runner exits 0 and refuses with the bypass line when it exits 1' {
+        foreach ($code in 0, 1) {
+            $runner = Join-Path $TestDrive "runner$code.py"
+            Set-Content -LiteralPath $runner -Value "import sys; sys.exit($code)" -Encoding ascii
+            $env:TANIUM_GATE_RUNNER = $runner
+            $out = "refs/heads/main abc refs/heads/main def`n" | & pwsh -NoProfile -File $script:PushHook 2>&1 | ForEach-Object { "$_" }
+            $LASTEXITCODE | Should -Be $code
+            if ($code -eq 1) { ($out -join "`n") | Should -Match 'git push --no-verify' }
+        }
+    }
+
+    It 'announces the fallback and runs the Pester gate when no runner is found' {
+        [System.IO.File]::WriteAllText((Join-Path $script:Repo 'Tools/Invoke-PesterGate.ps1'), "Write-Output 'stub pester gate ran'; exit 0`n")
+        Remove-Item Env:TANIUM_GATE_RUNNER -ErrorAction SilentlyContinue
+        $savedHome = @{ HOME = $env:HOME; USERPROFILE = $env:USERPROFILE; PSModulePath = $env:PSModulePath }
+        $emptyHome = Join-Path $TestDrive 'emptyhome'
+        [void](New-Item -ItemType Directory -Path $emptyHome)
+        try {
+            $env:HOME = $emptyHome
+            $env:USERPROFILE = $emptyHome
+            $out = '' | & pwsh -NoProfile -File $script:PushHook 2>&1 | ForEach-Object { "$_" }
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $env:HOME = $savedHome.HOME
+            $env:USERPROFILE = $savedHome.USERPROFILE
+        }
+        $text = $out -join "`n"
+        if ($text -match 'gate-runner not found') {
+            $code | Should -Be 0
+            $text | Should -Match 'stub pester gate ran'
+        }
+        else {
+            Set-ItResult -Skipped -Because 'a gate-runner command is on PATH of this machine, so the fallback is not reachable'
+        }
+    }
+}

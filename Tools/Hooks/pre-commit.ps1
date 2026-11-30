@@ -1,0 +1,90 @@
+<#
+.SYNOPSIS
+    Pre-commit hook logic (issue #37): encoding, formatting and analyzer checks on the staged
+    PowerShell files. Installed via Tools/Install-GitHooks.ps1.
+
+.DESCRIPTION
+    Judges the staged (index) content, not the working tree. Exits 0 at once when no
+    .ps1/.psm1/.psd1 file is staged. Needs PowerShell 7 and the pinned PSScriptAnalyzer
+    (Tests/Install-TestDependencies.ps1); it never uses the network.
+
+.PARAMETER Fix
+    Rewrites the working-tree copy of each file whose formatting differs, then tells you to
+    git add it. Refuses a file whose working copy differs from its staged content. Never stages.
+#>
+[CmdletBinding()]
+param ([switch]$Fix)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-HookError { param ([string]$Message) [Console]::Error.WriteLine($Message) }
+
+try {
+    Import-Module -Name (Join-Path $PSScriptRoot 'GitHooks.psm1') -Force
+    $root = Get-HookRepoRoot
+    Set-Location -LiteralPath $root
+
+    $files = @(Get-StagedPowerShellFile)
+    if ($files.Count -eq 0) { exit 0 }
+
+    $helpers = Join-Path $root 'Tests/TestHelpers.psm1'
+    if (-not (Test-Path -LiteralPath $helpers)) { throw "Missing $helpers (owns the encoding rule)." }
+    Import-Module -Name $helpers -Force
+    Import-PinnedScriptAnalyzer -RepoRoot $root
+    $settings = Get-HookFormatterSettings -RepoRoot $root
+    $analyzerSettings = Join-Path $root 'PSScriptAnalyzerSettings.psd1'
+    $useAnalyzerSettings = Test-Path -LiteralPath $analyzerSettings
+
+    $problems = New-Object System.Collections.Generic.List[string]
+    $unformatted = New-Object System.Collections.Generic.List[string]
+    foreach ($file in $files) {
+        $bytes = Get-StagedBlobBytes -Path $file
+        $encoding = Get-PowerShellEncodingProblem -Bytes $bytes
+        if ($encoding) {
+            # Formatting a file with a broken encoding is meaningless, so skip the other checks.
+            $problems.Add("  ${file}: encoding: $encoding")
+            continue
+        }
+        $text = ConvertFrom-HookBytes -Bytes $bytes
+        $formatted = Invoke-Formatter -ScriptDefinition $text -Settings $settings
+        if (-not [string]::Equals($formatted, $text, [System.StringComparison]::Ordinal)) {
+            $problems.Add("  ${file}: formatting differs from Invoke-Formatter")
+            $unformatted.Add($file)
+        }
+        $analyzerArgs = @{ ScriptDefinition = $text }
+        if ($useAnalyzerSettings) { $analyzerArgs.Settings = $analyzerSettings } else { $analyzerArgs.Severity = 'Error' }
+        foreach ($finding in @(Invoke-ScriptAnalyzer @analyzerArgs)) {
+            $problems.Add("  ${file}: $($finding.RuleName) (line $($finding.Line)) $($finding.Message)")
+        }
+    }
+
+    if ($Fix) {
+        foreach ($file in $unformatted) {
+            $staged = Get-StagedBlobBytes -Path $file
+            $work = [System.IO.File]::ReadAllBytes((Join-Path $root $file))
+            if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$staged, [byte[]]$work)) {
+                Write-HookError "pre-commit -Fix: $file has unstaged changes; stage or stash them first."
+                continue
+            }
+            $hasBom = $staged.Length -ge 3 -and $staged[0] -eq 0xEF -and $staged[1] -eq 0xBB -and $staged[2] -eq 0xBF
+            $fixed = Invoke-Formatter -ScriptDefinition (ConvertFrom-HookBytes -Bytes $staged) -Settings $settings
+            [System.IO.File]::WriteAllText((Join-Path $root $file), $fixed, (New-Object System.Text.UTF8Encoding -ArgumentList $hasBom))
+            Write-HookError "pre-commit -Fix: reformatted $file (now: git add $file)"
+        }
+        exit 0
+    }
+
+    if ($problems.Count -gt 0) {
+        Write-HookError "pre-commit: $($problems.Count) problem(s) in staged PowerShell files"
+        $problems | ForEach-Object { Write-HookError $_ }
+        Write-HookError 'Fix formatting:  pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix   (then git add the files)'
+        Write-HookError (Get-HookBypassText -Hook commit)
+        exit 1
+    }
+    exit 0
+}
+catch {
+    Write-HookError "pre-commit: hook failed: $($_.Exception.Message)"
+    Write-HookError (Get-HookBypassText -Hook commit)
+    exit 1
+}
