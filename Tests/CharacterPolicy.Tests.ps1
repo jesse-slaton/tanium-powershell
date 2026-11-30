@@ -145,6 +145,118 @@ Describe 'Test-TrackedCharacters rejects' {
     }
 }
 
+Describe 'Test-TrackedCharacters decoding without a byte order mark' {
+    # The encoding is not inferred from where the NUL bytes fall: every plausible decoding is
+    # scanned. These files defeat a parity heuristic.
+    It 'finds an emoji in a BOM-less UTF-16 LE file whose only NUL is at an even offset' {
+        # U+1F600 as UTF-16 LE is 3D D8 00 DE: one NUL, at index 2.
+        $r = Invoke-Checker (New-FixtureRepo @{ 'le.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'le\.txt:1:1 U\+1F600 ' -Because $r.Text
+    }
+
+    It 'finds an em dash in a BOM-less UTF-16 BE file that holds no NUL' {
+        # U+2014 as UTF-16 BE is 20 14: no NUL, and valid UTF-8 only as a space plus a control.
+        $r = Invoke-Checker (New-FixtureRepo @{ 'be.txt' = [byte[]]@(0x20, 0x14) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'be\.txt:1:1 U\+2014 ' -Because $r.Text
+    }
+
+    It 'does not invent hits from a BOM-less UTF-16 LE file that holds an ampersand' {
+        # Read as big endian, the '&' unit is U+2600, an emoji; the ASCII-count tie-break drops it.
+        $bytes = [System.Text.Encoding]::Unicode.GetBytes("a & b`n")
+        $r = Invoke-Checker (New-FixtureRepo @{ 'amp.txt' = $bytes })
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
+}
+
+Describe 'Test-TrackedCharacters Markdown fences' {
+    # The dash is allowed in prose and rejected inside a fence; the hit's line says which side of
+    # the fence the checker thought it was on. Fences are built from variables so this file holds
+    # no literal fence line.
+    BeforeAll {
+        $script:B3 = '`' * 3
+        $script:B4 = '`' * 4
+        $script:T3 = '~' * 3
+        $script:T4 = '~' * 4
+        $script:T5 = '~' * 5
+        $script:Dash = Get-Text 0x2014
+    }
+
+    It 'keeps <Name>' -ForEach @(
+        @{ Name = 'a backtick fence open across a tilde line'; Parts = @('B3', 'T3', 'D', 'B3'); Line = 3 }
+        @{ Name = 'a four-backtick fence open across a three-backtick line'; Parts = @('B4', 'B3', 'D', 'B4'); Line = 3 }
+        @{ Name = 'a fence open across a closing-looking line with trailing text'; Parts = @('B3', 'B3 text', 'D', 'B3'); Line = 3 }
+    ) {
+        $map = @{ B3 = $script:B3; B4 = $script:B4; T3 = $script:T3; D = $script:Dash; 'B3 text' = ($script:B3 + ' text') }
+        $text = (($Parts | ForEach-Object { $map[$_] }) -join "`n") + "`n"
+        $r = Invoke-Checker (New-FixtureRepo @{ 'doc.md' = (ConvertTo-Utf8 $text) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match "doc\.md:$($Line):1 U\+2014 " -Because $r.Text
+    }
+
+    It 'allows prose after a fence that is properly closed' {
+        $lines = @($script:B3, $script:T3, 'code', $script:B3, $script:Dash, $script:T4, 'x', $script:T5, $script:Dash)
+        $r = Invoke-Checker (New-FixtureRepo @{ 'doc.md' = (ConvertTo-Utf8 (($lines -join "`n") + "`n")) })
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
+}
+
+Describe 'Test-TrackedCharacters scaling' {
+    It 'reports the column of the last of many hits on one line' {
+        $line = ((Get-Text 0x00A0) * 10000) + "`n"
+        $r = Invoke-Checker (New-FixtureRepo @{ 'wide.txt' = (ConvertTo-Utf8 $line) })
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'wide\.txt:1:10000 U\+00A0 ' -Because $r.Text
+    }
+
+    It 'scans a line in linear time: eight times the hits cost well under quadratic time' {
+        # Wall-clock absolute limits are machine-dependent, so compare two sizes. A rescan of the
+        # line per hit makes the ratio 20 or more at these sizes; one forward pass keeps it near 8.
+        . $script:Checker
+        $nbsp = Get-Text 0x00A0
+        $time = {
+            param ([int]$Hits)
+            $text = ($nbsp * $Hits) + "`n"
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $found = @(Find-DisallowedCharacter -Text $text -Path 'wide.txt' -IsMarkdown $false)
+            $sw.Stop()
+            if ($found.Count -ne $Hits) { throw "expected $Hits hits, got $($found.Count)" }
+            $sw.Elapsed.TotalSeconds
+        }
+        [void](& $time 500)
+        $small = & $time 4000
+        $large = & $time 32000
+        ($large / [Math]::Max($small, 0.001)) | Should -BeLessThan 12 -Because "small=$small s, large=$large s"
+    }
+}
+
+Describe 'Test-TrackedCharacters allowlist validation' {
+    It 'exits 2 and names the entry for <Name>' -ForEach @(
+        @{ Name = 'a backslash escape'; Entry = '\**' }
+        @{ Name = 'an empty string'; Entry = '' }
+        @{ Name = 'an absolute path'; Entry = '/etc/**' }
+        @{ Name = 'a drive path'; Entry = 'C:/vendor/**' }
+        @{ Name = 'a parent segment'; Entry = '../vendor/**' }
+        @{ Name = 'a brace pattern'; Entry = 'vendor/{a,b}.txt' }
+    ) {
+        $repo = New-FixtureRepo @{ 'a.txt' = (ConvertTo-Utf8 "ok`n") } -Allow ('exclude = [ "good/**", "' + $Entry + '" ]')
+        $r = Invoke-Checker $repo
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'exclude entry #2' -Because $r.Text
+    }
+}
+
+Describe 'Test-TrackedCharacters exclusion case' {
+    It 'does not exempt a path that differs from the glob only in case' {
+        $bad = ConvertTo-Utf8 ('$a = "' + (Get-Text 0x1F600) + "`"`n")
+        $repo = New-FixtureRepo @{ 'tests/fixtures/emoji.ps1' = $bad } -Allow 'exclude = [ "Tests/Fixtures/**" ]'
+        $r = Invoke-Checker $repo
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'tests/fixtures/emoji\.ps1:1:7 ' -Because $r.Text
+    }
+}
+
 Describe 'Test-TrackedCharacters accepts' {
     It 'accepts plain ASCII, with LF or CRLF line endings' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'a.ps1' = (ConvertTo-Utf8 "Write-Output 'hi'`r`nexit 0`r`n"); 'b.txt' = (ConvertTo-Utf8 "ok`n") })

@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Lists the tracked files with git ls-files, decodes each text file (UTF-8 with or without a
-    BOM, and UTF-16 with or without a BOM, so a UTF-16 file is never silently skipped), skips
-    binary files, and reports every disallowed character as
+    BOM, and UTF-16 with or without a BOM, so a UTF-16 file is never silently skipped; without a
+    BOM every plausible decoding is scanned), skips binary files, and reports every disallowed character as
 
         path:line:col U+XXXX <name>
 
@@ -172,51 +172,76 @@ function Get-CharacterProblem {
     return $null
 }
 
+function Test-PlausibleText {
+    # True when a decoding looks like text: no U+FFFD (the replacement for an invalid sequence),
+    # no unpaired surrogate, and no control character other than tab, CR and LF.
+    param ([string]$Text)
+    $implausible = '[\uFFFD\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
+    return -not [regex]::IsMatch($Text, $implausible)
+}
+
 function ConvertFrom-FileBytes {
-    # Decodes file bytes to text. Returns $null for a binary file, and a string otherwise. The
-    # byte order mark, when present, is kept as U+FEFF at index 0 so the BOM rule can see it.
+    # Decodes file bytes to candidate texts and returns them as a string[]; an empty array means a
+    # binary file. The byte order mark, when present, pins one decoding and is kept as U+FEFF at
+    # index 0 so the BOM rule can see it. Without a BOM the encoding is not guessed from the byte
+    # pattern: the bytes are decoded as strict UTF-8, UTF-16 LE and UTF-16 BE, every decoding that
+    # is plausible text is kept, and the caller scans them all. When a decoding holds more ASCII
+    # code points than another, the others are dropped: text read with the wrong encoding is a
+    # soup of CJK-range characters, and without this tie-break an ASCII file would "decode" to
+    # false emoji hits (a UTF-16 unit made of '&' and a byte reads as U+26xx).
     param ([byte[]]$Bytes)
 
     $n = $Bytes.Length
-    if ($n -eq 0) { return '' }
+    if ($n -eq 0) { return , [string[]]@('') }
 
     if ($n -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
-        return [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $n - ($n % 2))
+        return , [string[]]@([System.Text.Encoding]::Unicode.GetString($Bytes, 0, $n - ($n % 2)))
     }
     if ($n -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) {
-        return [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $n - ($n % 2))
+        return , [string[]]@([System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $n - ($n % 2)))
     }
 
-    # Count NULs by byte parity. BOM-less UTF-16 of mostly ASCII text has a NUL in every other
-    # byte; anything else with a NUL is binary.
-    $evenNul = 0
-    $oddNul = 0
-    for ($i = 0; $i -lt $n; $i++) {
-        if ($Bytes[$i] -eq 0) {
-            if ($i % 2 -eq 0) { $evenNul++ } else { $oddNul++ }
-        }
-    }
-    if (($evenNul + $oddNul) -gt 0) {
-        $pairs = [Math]::Floor($n / 2)
-        if ($pairs -ge 1 -and $oddNul -ge (0.3 * $pairs) -and $evenNul -le (0.05 * $pairs)) {
-            return [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $n - ($n % 2))
-        }
-        if ($pairs -ge 1 -and $evenNul -ge (0.3 * $pairs) -and $oddNul -le (0.05 * $pairs)) {
-            return [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $n - ($n % 2))
-        }
-        return $null
-    }
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
 
-    # Strict UTF-8: invalid bytes throw, and the file is then treated as not text.
+    # Strict UTF-8: invalid bytes throw, and that decoding is not a candidate. GetString keeps an
+    # EF BB BF prefix as U+FEFF, which is what the BOM rule wants.
     $strict = New-Object System.Text.UTF8Encoding($false, $true)
-    try {
-        $text = $strict.GetString($Bytes)
+    try { $candidates.Add($strict.GetString($Bytes)) } catch { Write-Verbose 'not valid UTF-8' }
+
+    $even = $n - ($n % 2)
+    $candidates.Add([System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even))
+    $candidates.Add([System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even))
+
+    $plausible = New-Object 'System.Collections.Generic.List[string]'
+    $ascii = New-Object 'System.Collections.Generic.List[int]'
+    foreach ($c in $candidates) {
+        if (-not (Test-PlausibleText -Text $c)) { continue }
+        $plausible.Add($c)
+        $ascii.Add($c.Length - [regex]::Matches($c, '[^\x00-\x7F]').Count)
     }
-    catch {
-        return $null
+    if ($plausible.Count -eq 0) { return , [string[]]@() }
+
+    $most = ($ascii | Measure-Object -Maximum).Maximum
+    $kept = New-Object 'System.Collections.Generic.List[string]'
+    for ($i = 0; $i -lt $plausible.Count; $i++) {
+        if ($ascii[$i] -eq $most) { $kept.Add($plausible[$i]) }
     }
-    # GetString keeps an EF BB BF prefix as U+FEFF, which is what the BOM rule wants.
-    return $text
+    return , $kept.ToArray()
+}
+
+function Get-AllowGlobProblem {
+    # Returns why the glob matcher cannot honour a glob, or $null when it can. A glob that is
+    # accepted but never matches would silently leave a path unexempted (or, worse, a stray `**`
+    # would exempt everything), so every unsupported form is an error.
+    param ([string]$Glob)
+    if ($Glob.Trim() -eq '') { return 'is empty' }
+    if ($Glob.Contains('\')) { return 'contains a backslash; use forward slashes and no escapes' }
+    if ($Glob.StartsWith('/') -or $Glob -match '^[A-Za-z]:') { return 'is an absolute path; use a path relative to the repository root' }
+    if ($Glob -match '(^|/)\.\.(/|$)') { return 'contains a ".." segment' }
+    if ($Glob -match '[\[\]{}]') { return 'uses a bracket or brace pattern, which the matcher does not support' }
+    if ($Glob.StartsWith('!')) { return 'starts with "!"; negation is not supported' }
+    if ($Glob -match '\*{3,}') { return 'has three or more consecutive "*"' }
+    return $null
 }
 
 function ConvertFrom-AllowToml {
@@ -244,7 +269,7 @@ function ConvertFrom-AllowToml {
 
     $m = [regex]::Match($body, '\A\s*exclude\s*=\s*\[(?<items>[^\]]*)\]\s*\z')
     if (-not $m.Success) {
-        throw "$Source must contain only `exclude = [ `"glob`", ... ]` (found: $body)"
+        throw "$Source must contain only exclude = [ `"glob`", ... ] (found: $body)"
     }
     $items = $m.Groups['items'].Value.Trim()
     if ($items -eq '') { return @() }
@@ -253,7 +278,10 @@ function ConvertFrom-AllowToml {
     while ($rest -ne '') {
         $s = [regex]::Match($rest, '\A\s*"(?<g>(?:[^"\\]|\\.)*)"\s*(,|\z)')
         if (-not $s.Success) { throw "$Source has an exclude entry that is not a quoted string: $rest" }
-        $globs.Add(($s.Groups['g'].Value -replace '\\(.)', '$1'))
+        $glob = $s.Groups['g'].Value
+        $problem = Get-AllowGlobProblem -Glob $glob
+        if ($problem) { throw "$Source exclude entry #$($globs.Count + 1) `"$glob`" $problem" }
+        $globs.Add($glob)
         $rest = $rest.Substring($s.Length).TrimStart()
     }
     return $globs.ToArray()
@@ -291,23 +319,44 @@ function Find-DisallowedCharacter {
 
     # Markdown: lines inside a fenced code block count as code, so typographic characters there
     # are rejected like anywhere else in code.
+    # The fence rules follow CommonMark: an opening fence is up to three spaces, then three or
+    # more backticks or tildes (a backtick fence takes no backtick in its info string); it is
+    # closed only by a fence of the same character, at least as long as the opener, followed by
+    # nothing but whitespace. Any other marker line inside a fence is content.
     $inFence = $null
     if ($IsMarkdown) {
         $inFence = New-Object 'System.Collections.Generic.List[bool]'
-        $open = $false
+        $fenceChar = $null
+        $fenceLen = 0
         foreach ($line in ($Text -split "`n")) {
-            if ($line -match '^\s{0,3}(```|~~~)') { $open = -not $open; $inFence.Add($true) }
-            else { $inFence.Add($open) }
+            if ($null -ne $fenceChar) {
+                $isClose = $line -match '^ {0,3}(?<run>`{3,}|~{3,})[ \t\r]*$' -and
+                    $Matches['run'][0] -eq $fenceChar -and $Matches['run'].Length -ge $fenceLen
+                if ($isClose) { $fenceChar = $null; $fenceLen = 0 }
+                $inFence.Add($true)
+            }
+            elseif ($line -match '^ {0,3}(?<run>`{3,}|~{3,})(?<info>.*)$' -and
+                -not ($Matches['run'][0] -eq '`' -and $Matches['info'].Contains('`'))) {
+                $fenceChar = $Matches['run'][0]
+                $fenceLen = $Matches['run'].Length
+                $inFence.Add($true)
+            }
+            else { $inFence.Add($false) }
         }
     }
 
+    # One forward pass: $col counts the code points before $scanned on the current line, so a
+    # hit's column is $col + 1 and no hit rescans its line. A low surrogate that completes a pair
+    # does not count again.
     $lineNo = 1
-    $lineStart = 0
+    $col = 0
     $scanned = 0
     foreach ($m in [regex]::Matches($Text, '[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\x00-\x7F]')) {
         $idx = $m.Index
         for ($p = $scanned; $p -lt $idx; $p++) {
-            if ($Text[$p] -eq "`n") { $lineNo++; $lineStart = $p + 1 }
+            $ch = $Text[$p]
+            if ($ch -eq "`n") { $lineNo++; $col = 0 }
+            elseif (-not ([char]::IsLowSurrogate($ch) -and $p -gt 0 -and [char]::IsHighSurrogate($Text[$p - 1]))) { $col++ }
         }
         $scanned = $idx
         $cp = if ($m.Length -eq 2) { [char]::ConvertToUtf32($m.Value, 0) } else { [int][char]$m.Value }
@@ -315,15 +364,10 @@ function Find-DisallowedCharacter {
         $problem = Get-CharacterProblem -CodePoint $cp -AllowTypographic $allow -AtFileStart ($idx -eq 0)
         if ($null -eq $problem) { continue }
 
-        # Column counts code points, so a surrogate pair earlier on the line counts once.
-        $col = $idx - $lineStart + 1
-        for ($p = $lineStart; $p -lt $idx; $p++) {
-            if ([char]::IsHighSurrogate($Text[$p])) { $col-- }
-        }
         $hits.Add([pscustomobject]@{
                 Path      = $Path
                 Line      = $lineNo
-                Column    = $col
+                Column    = $col + 1
                 CodePoint = ('U+{0:X4}' -f $cp)
                 Name      = $problem[1]
                 Kind      = $problem[0]
@@ -351,7 +395,7 @@ function Invoke-CharacterCheck {
     foreach ($relative in $files) {
         $normal = $relative -replace '\\', '/'
         $isExcluded = $false
-        foreach ($rx in $excludes) { if ($normal -match $rx) { $isExcluded = $true; break } }
+        foreach ($rx in $excludes) { if ($normal -cmatch $rx) { $isExcluded = $true; break } }
         if ($isExcluded) { continue }
 
         $full = Join-Path $RepoRoot $relative
@@ -359,10 +403,16 @@ function Invoke-CharacterCheck {
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
 
         $bytes = [System.IO.File]::ReadAllBytes($full)
-        $text = ConvertFrom-FileBytes -Bytes $bytes
-        if ($null -eq $text) { $skipped.Add($normal); continue }
+        $texts = ConvertFrom-FileBytes -Bytes $bytes
+        if ($texts.Count -eq 0) { $skipped.Add($normal); continue }
         $isMarkdown = $normal -match '(?i)\.(md|markdown)$'
-        foreach ($h in (Find-DisallowedCharacter -Text $text -Path $normal -IsMarkdown $isMarkdown)) { $hits.Add($h) }
+        # Every plausible decoding is scanned; the same hit seen in two decodings is reported once.
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($text in $texts) {
+            foreach ($h in (Find-DisallowedCharacter -Text $text -Path $normal -IsMarkdown $isMarkdown)) {
+                if ($seen.Add(('{0}:{1}:{2}' -f $h.Line, $h.Column, $h.CodePoint))) { $hits.Add($h) }
+            }
+        }
     }
     return [pscustomobject]@{ Hits = $hits.ToArray(); Skipped = $skipped.ToArray(); Count = $files.Count }
 }
