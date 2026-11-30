@@ -146,6 +146,12 @@ Describe 'Test-TrackedCharacters encoding policy' {
         $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
+    It 'skips D8 D8 as binary: it decodes to replacement characters in both byte orders' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'surrogate.bin' = [byte[]]@(0xD8, 0xD8) })
+        $r.Code | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Match 'skipped .*surrogate\.bin' -Because $r.Text
+    }
+
     It 'reports a UTF-16 byte order mark with an odd byte count as unresolved' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'odd.txt' = [byte[]]@(0xFF, 0xFE, 0x61, 0x00, 0x62) })
         $r.Code | Should -Be 2 -Because $r.Text

@@ -229,9 +229,9 @@ function ConvertFrom-FileBytes {
         if ($n -ge 2 -and $n % 2 -eq 0) {
             $le = [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even)
             $be = [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even)
-            $bad = '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
+            $bad = '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F\uFFFD]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
             if (-not [regex]::IsMatch($le, $bad) -or -not [regex]::IsMatch($be, $bad)) {
-                return @{ Status = 'unresolved'; Text = $null; Reason = 'not valid UTF-8 but reads as UTF-16 in both byte orders (BOM-less UTF-16?)' }
+                return @{ Status = 'unresolved'; Text = $null; Reason = 'not valid UTF-8, but at least one byte order decodes as UTF-16 text (BOM-less UTF-16?)' }
             }
         }
         return @{ Status = 'binary'; Text = $null; Reason = 'not valid UTF-8' }
