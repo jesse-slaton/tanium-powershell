@@ -34,7 +34,9 @@
     Create separate packages for dependencies in subdirectories.
 
 .PARAMETER OutputPath
-    Output directory for generated packages. Default is current directory.
+    Output directory for generated packages. Default is this script's own directory, which is
+    inside the ignored Admin/Software/WinGetPackage tree, so generated output is not committed
+    when the script is run from the repository root.
 
 .PARAMETER Source
     WinGet source (winget, msstore). Default is 'winget'.
@@ -95,7 +97,7 @@ param(
     [switch]$IncludeDependencies,
 
     [Parameter(HelpMessage = "Output directory for package")]
-    [string]$OutputPath = $PWD,
+    [string]$OutputPath = $PSScriptRoot,
 
     [Parameter(HelpMessage = "WinGet source")]
     [ValidateSet('winget', 'msstore')]
