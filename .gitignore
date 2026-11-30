@@ -51,3 +51,7 @@ PSGetModuleInfo.xml
 *.cab
 *_License.xml
 Dependencies/
+
+# Generated WinGet package output (Get-WinGetPackage.ps1); keep only the generator
+Admin/Software/WinGetPackage/*
+!Admin/Software/WinGetPackage/Get-WinGetPackage.ps1

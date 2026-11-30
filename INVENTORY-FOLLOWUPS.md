@@ -347,11 +347,7 @@ destination repository.
 - `Admin/Software/TaniumClientDeployProductInstallId/Get-TaniumClientDeployProductInstallId-Package.ps1`
 - `Admin/Software/TaniumClientDeploySoftwareBundle/Get-TaniumClientDeploySoftwareBundle-Package.ps1`
 - `Admin/Software/TaniumClientDeploySoftwarePackage/Get-TaniumClientDeploySoftwarePackage-Package.ps1`
-- `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Install-7-Zip.ps1`
-- `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Remove-7-Zip.ps1`
 - `Admin/Software/WinGetPackage/Get-WinGetPackage.ps1`
-- `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Install-Windows Notepad.ps1`
-- `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Remove-Windows Notepad.ps1`
 
 **Acceptance criteria:**
 
@@ -782,10 +778,7 @@ script is handled by the move part and gets its tests in the destination reposit
 - `Admin/Software/TaniumClientDeploySoftwareBundle/Get-TaniumClientDeploySoftwareBundle-Package.ps1`
 - `Admin/Software/TaniumClientDeploySoftwarePackage/Get-TaniumClientDeploySoftwarePackage-Package.ps1`
 - `Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1`
-- `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Install-7-Zip.ps1`
-- `Admin/Software/WinGetPackage/7-Zip/25.01/machine/Remove-7-Zip.ps1`
 - `Admin/Software/WinGetPackage/Get-WinGetPackage.ps1`
-- `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Install-Windows Notepad.ps1`
 
 **Acceptance criteria:**
 
@@ -803,7 +796,6 @@ script is handled by the move part and gets its tests in the destination reposit
 
 **Scope:**
 
-- `Admin/Software/WinGetPackage/Windows Notepad/Unknown/machine/Remove-Windows Notepad.ps1`
 - `Admin/System/Invoke-TaniumClientPatchPostUpgradePatchDeployment-Package.ps1`
 - `Modules/TaniumClient.psm1`
 - `Modules/TaniumDeployPackage/Classes/PackageMetadata.Class.ps1`
