@@ -228,7 +228,8 @@ Describe 'Test-TrackedCharacters tracked names and a leading BOM' {
         [void](New-Item -ItemType Directory -Path $repo)
         & git -C $repo init -q
         $name = '::error::pwned.txt'
-        [System.IO.File]::WriteAllBytes([System.IO.Path]::Combine($repo, $name), (ConvertTo-Utf8 ('x' + (Get-Text 0x00A0) + "`n")))
+        try { [System.IO.File]::WriteAllBytes([System.IO.Path]::Combine($repo, $name), (ConvertTo-Utf8 ('x' + (Get-Text 0x00A0) + "`n"))) }
+        catch { Set-ItResult -Skipped -Because "the filesystem rejects a file name with a colon: $($_.Exception.Message)"; return }
         & git -C $repo add -A
         $r = Invoke-Checker $repo
         $r.Code | Should -Be 1 -Because $r.Text
@@ -315,9 +316,11 @@ Describe 'Test-TrackedCharacters scaling' {
             $best
         }
         [void](& $time 500)
-        $small = & $time 4000
+        $small = & $time 2000
         $large = & $time 32000
-        ($large / [Math]::Max($small, 0.001)) | Should -BeLessThan 12 -Because "small=$small s, large=$large s"
+        # The sizes differ by 16, so linear work lands near 16 and quadratic work near 256. The
+        # bound sits well clear of both so a loaded CI runner cannot flake it either way.
+        ($large / [Math]::Max($small, 0.001)) | Should -BeLessThan 24 -Because "small=$small s, large=$large s"
     }
 }
 
