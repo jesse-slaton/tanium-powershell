@@ -523,7 +523,7 @@ Describe 'New-WprInstanceName' {
         $script:Guids = [System.Collections.Generic.Queue[string]]::new()
         $script:Guids.Enqueue('01a22d83-14f4-733c-bb38-3fe04d866ca9')
         $script:Guids.Enqueue('01a22d83-14f4-7a11-8c02-52d1e0f7b345')
-        Mock New-Guid { [pscustomobject]@{ Guid = $script:Guids.Dequeue() } }
+        Mock New-Guid { [guid]$script:Guids.Dequeue() }
         $first = New-WprInstanceName
         $second = New-WprInstanceName
         $first | Should -Be 'TaniumWprbb383fe04d866ca9'

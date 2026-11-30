@@ -187,8 +187,9 @@ function New-WprInstanceName {
     # The LAST 16 hex characters of the GUID are used, not the first: PowerShell 7.5 and later
     # return a time-ordered version 7 GUID, whose leading 48 bits are a millisecond timestamp
     # (two names made in the same millisecond would collide). The trailing 64 bits are random
-    # (62 random bits) in both version 4 (Windows PowerShell 5.1) and version 7.
-    $hex = (New-Guid).Guid -replace '[^0-9a-f]', ''
+    # (62 random bits) in both version 4 (Windows PowerShell 5.1) and version 7. ToString() is the
+    # documented API for the text form; do not read a .Guid property from the value.
+    $hex = (New-Guid).ToString() -replace '[^0-9a-f]', ''
     'TaniumWpr' + $hex.Substring($hex.Length - 16)
 }
 
