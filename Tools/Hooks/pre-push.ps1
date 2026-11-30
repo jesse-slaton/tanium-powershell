@@ -58,7 +58,10 @@ try {
         [Console]::Error.WriteLine('pre-push: gate-runner not found; running the Pester suite directly (the .gates.toml actionlint step runs only if actionlint is on PATH).')
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot '../Invoke-PesterGate.ps1')
         $code = $LASTEXITCODE
-        if ($code -eq 0 -and (Get-Command -Name actionlint -CommandType Application -ErrorAction SilentlyContinue)) {
+        # A repository without workflows has nothing for actionlint to read, and actionlint exits
+        # non-zero on a missing directory, so only run it when the directory exists.
+        $hasWorkflows = Test-Path -LiteralPath (Join-Path $root '.github/workflows')
+        if ($code -eq 0 -and $hasWorkflows -and (Get-Command -Name actionlint -CommandType Application -ErrorAction SilentlyContinue)) {
             & actionlint
             $code = $LASTEXITCODE
         }

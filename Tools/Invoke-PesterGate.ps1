@@ -17,9 +17,12 @@ try {
     . ./Tests/Install-TestDependencies.ps1 *> $null
     $c = New-PesterConfiguration
     $c.Run.Path = './Tests'
-    $c.Run.Exit = $true
+    # Not Run.Exit: Pester then exits with the number of failed tests, and an exit code is a byte
+    # (256 failures would read as 0). Exit 0 or 1 explicitly instead.
+    $c.Run.Exit = $false
     $c.Output.Verbosity = 'Normal'
-    Invoke-Pester -Configuration $c
+    $result = Invoke-Pester -Configuration $c
+    exit ([int]($result.FailedCount -gt 0))
 }
 finally {
     Pop-Location

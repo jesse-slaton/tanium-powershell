@@ -66,7 +66,10 @@ if ($effective) {
 $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
 foreach ($name in 'pre-commit', 'pre-push') {
     $target = Join-Path $hooksDir $name
-    $existing = if (Test-Path -LiteralPath $target) { [System.IO.File]::ReadAllText($target) }
+    # Existence is tested separately from content: an empty existing hook is still an existing
+    # hook, and PowerShell treats an empty string as false.
+    $exists = Test-Path -LiteralPath $target
+    $existing = if ($exists) { [System.IO.File]::ReadAllText($target) }
     $managed = $existing -and $existing.Contains($marker)
 
     if ($Uninstall) {
@@ -76,23 +79,38 @@ foreach ($name in 'pre-commit', 'pre-push') {
                 Write-Host "Removed $target"
             }
         }
-        elseif ($existing) { Write-Host "Left $target alone (not written by this script)" }
+        elseif ($exists) { Write-Host "Left $target alone (not written by this script)" }
         continue
     }
 
-    if ($existing -and -not $managed) {
+    if ($exists -and -not $managed) {
         if (-not $Force) {
             throw "$target already exists and was not written by this script. Merge by hand (call 'pwsh -NoProfile -File Tools/Hooks/$name.ps1' from it), or re-run with -Force to back it up and replace it."
         }
         $backup = "$target.bak-$(Get-Date -Format 'yyyyMMddHHmmss')"
-        if ($PSCmdlet.ShouldProcess($target, "Back up to $backup")) { Move-Item -LiteralPath $target -Destination $backup }
+        if (-not $PSCmdlet.ShouldProcess($target, "Back up to $backup")) {
+            # No backup, no replacement: the existing hook's content would be lost.
+            Write-Host "Left $target alone (backup was declined)"
+            continue
+        }
+        Move-Item -LiteralPath $target -Destination $backup
     }
 
     if ($PSCmdlet.ShouldProcess($target, 'Write hook shim')) {
         [void](New-Item -ItemType Directory -Path $hooksDir -Force)
         [System.IO.File]::WriteAllText($target, (Get-Shim -Name $name), $utf8NoBom)
         if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-            [System.IO.File]::SetUnixFileMode($target, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute, GroupRead, GroupExecute, OtherRead, OtherExecute')
+            # File.SetUnixFileMode arrived in .NET 7; PowerShell 7.2 runs on .NET 6 and must use
+            # chmod instead, or the run would stop before installing the second hook.
+            $unixModeType = 'System.IO.UnixFileMode' -as [type]
+            if ($unixModeType) {
+                $mode = [System.Enum]::Parse($unixModeType, 'UserRead, UserWrite, UserExecute, GroupRead, GroupExecute, OtherRead, OtherExecute')
+                [System.IO.File]::SetUnixFileMode($target, $mode)
+            }
+            else {
+                & chmod '755' $target
+                if ($LASTEXITCODE -ne 0) { throw "chmod 755 failed on $target" }
+            }
         }
         Write-Host "Installed $target"
     }

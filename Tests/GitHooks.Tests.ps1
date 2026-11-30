@@ -143,6 +143,16 @@ Describe 'Install-GitHooks.ps1' {
         [System.IO.File]::ReadAllText((Join-Path $repo '.git/hooks/pre-commit')) | Should -Be $before
     }
 
+    It 'treats an empty existing hook as existing, not as absent' {
+        $repo = New-HookRepo
+        $hook = Join-Path $repo '.git/hooks/pre-commit'
+        [System.IO.File]::WriteAllText($hook, '')
+        $r = Install-Hooks $repo
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'already exists'
+        [System.IO.File]::ReadAllText($hook) | Should -Be ''
+    }
+
     It 'refuses an unmanaged hook, and -Force backs it up' {
         $repo = New-HookRepo
         $hook = Join-Path $repo '.git/hooks/pre-commit'
@@ -261,6 +271,21 @@ Describe 'pre-commit hook' {
         (Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')).Code | Should -Be 0
     }
 
+    It 'accepts an empty staged PowerShell file' {
+        Write-RepoFile $script:Repo 'Empty.ps1' ([byte[]]@())
+        [void](Invoke-Git $script:Repo @('add', 'Empty.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'empty file')).Code | Should -Be 0
+    }
+
+    It '-Fix exits 1 when a staged file is missing from the working tree' {
+        Write-RepoFile $script:Repo 'Gone.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Gone.ps1'))
+        Remove-Item -LiteralPath (Join-Path $script:Repo 'Gone.ps1')
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'missing from the working tree'
+    }
+
     It 'passes a clean staged file' {
         Write-RepoFile $script:Repo 'Sensors/Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
         [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
@@ -352,7 +377,11 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
             $runner = Join-Path $TestDrive "runner$code.py"
             Set-Content -LiteralPath $runner -Value "import sys; sys.exit($code)" -Encoding ascii
             $env:TANIUM_GATE_RUNNER = $runner
-            $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n"
+            # git runs pre-push from the work tree top, and the hook resolves the repository from
+            # the working directory, so run it from the throwaway repository.
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n" }
+            finally { Pop-Location }
             $r.Code | Should -Be $code
             if ($code -eq 1) { $r.Text | Should -Match 'git push --no-verify' }
         }
@@ -367,7 +396,9 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         try {
             $env:HOME = $emptyHome
             $env:USERPROFILE = $emptyHome
-            $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText ''
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText '' }
+            finally { Pop-Location }
         }
         finally {
             $env:HOME = $savedHome.HOME

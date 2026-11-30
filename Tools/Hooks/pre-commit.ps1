@@ -46,6 +46,9 @@ try {
             continue
         }
         $text = ConvertFrom-HookBytes -Bytes $bytes
+        # An empty blob, or one holding only a BOM, cannot be passed to Invoke-Formatter or
+        # Invoke-ScriptAnalyzer: both reject an empty string at parameter binding.
+        if ([string]::IsNullOrWhiteSpace($text)) { continue }
         $formatted = Invoke-Formatter -ScriptDefinition $text -Settings $settings
         if (-not [string]::Equals($formatted, $text, [System.StringComparison]::Ordinal)) {
             $problems.Add("  ${file}: formatting differs from Invoke-Formatter")
@@ -66,7 +69,14 @@ try {
         $refused = $false
         foreach ($file in $unformatted) {
             $staged = Get-StagedBlobBytes -Path $file
-            $work = [System.IO.File]::ReadAllBytes((Join-Path $root $file))
+            $workPath = Join-Path $root $file
+            if (-not (Test-Path -LiteralPath $workPath -PathType Leaf)) {
+                # Staged and then deleted from the working tree: nothing to rewrite.
+                Write-HookError "pre-commit -Fix: $file is staged but missing from the working tree; restore or unstage it."
+                $refused = $true
+                continue
+            }
+            $work = [System.IO.File]::ReadAllBytes($workPath)
             if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$staged, [byte[]]$work)) {
                 Write-HookError "pre-commit -Fix: $file has unstaged changes; stage or stash them first."
                 $refused = $true
@@ -94,7 +104,10 @@ try {
     if ($problems.Count -gt 0) {
         Write-HookError "pre-commit: $($problems.Count) problem(s) in staged PowerShell files"
         $problems | ForEach-Object { Write-HookError $_ }
-        Write-HookError 'Fix formatting:  pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix   (then git add the files)'
+        if ($unformatted.Count -gt 0) {
+            # Only offer -Fix when something is actually reformattable.
+            Write-HookError 'Fix formatting:  pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix   (then git add the files)'
+        }
         Write-HookError (Get-HookBypassText -Hook commit)
         exit 1
     }
