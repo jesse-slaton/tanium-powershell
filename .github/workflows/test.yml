@@ -193,8 +193,10 @@ jobs:
           "$dir/zizmor" --version
 
       - name: actionlint
+        # No file arguments: actionlint finds the nearest .github/workflows and lints every YAML
+        # file in it, so a workflow saved as .yaml is covered too. A *.yml glob would skip those.
         run: |
-          "$RUNNER_TEMP/workflow-lint/actionlint" .github/workflows/*.yml
+          "$RUNNER_TEMP/workflow-lint/actionlint"
 
       - name: zizmor
         run: |
