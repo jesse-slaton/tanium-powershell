@@ -449,9 +449,11 @@ function Invoke-CharacterCheck {
         foreach ($rx in $excludes) { if ($normal -cmatch $rx) { $isExcluded = $true; break } }
         if ($isExcluded) { continue }
 
-        $full = Join-Path $RepoRoot $relative
+        # .NET path handling, not Join-Path or Test-Path: a tracked name that begins with ':'
+        # is parsed as a provider path by those cmdlets, and the file would be skipped silently.
+        $full = [System.IO.Path]::Combine($RepoRoot, $relative)
         # A tracked path with no file (deleted in the work tree, or a submodule) has nothing to scan.
-        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+        if (-not [System.IO.File]::Exists($full)) { continue }
 
         $decoded = ConvertFrom-FileBytes -Bytes ([System.IO.File]::ReadAllBytes($full))
         if ($decoded.Status -eq 'binary') { $skipped.Add($normal); continue }
@@ -503,12 +505,20 @@ function Format-PathForOutput {
     return $sb.ToString()
 }
 
-foreach ($path in $result.Skipped) { Write-Host ('skipped (binary or not text): {0}' -f (Format-PathForOutput $path)) }
+function Format-PathForOutputLineStart {
+    # GitHub Actions reads a line that begins with "::" as a workflow command, so a tracked name
+    # starting with "::" could inject an annotation or a command. Escape just those two colons.
+    param ([string]$Formatted)
+    if ($Formatted.StartsWith('::')) { return 'U+003AU+003A' + $Formatted.Substring(2) }
+    return $Formatted
+}
+
+foreach ($path in $result.Skipped) { Write-Host ('skipped (binary or not text): {0}' -f (Format-PathForOutputLineStart (Format-PathForOutput $path))) }
 foreach ($h in $result.Hits) {
-    Write-Host ('{0}:{1}:{2} {3} {4}' -f (Format-PathForOutput $h.Path), $h.Line, $h.Column, $h.CodePoint, $h.Name)
+    Write-Host ('{0}:{1}:{2} {3} {4}' -f (Format-PathForOutputLineStart (Format-PathForOutput $h.Path)), $h.Line, $h.Column, $h.CodePoint, $h.Name)
 }
 foreach ($item in $result.Unresolved) {
-    Write-Host ('unresolved encoding: {0}: {1}; add a UTF-16 byte order mark or convert it to UTF-8' -f (Format-PathForOutput $item.Path), $item.Reason)
+    Write-Host ('unresolved encoding: {0}: {1}; add a UTF-16 byte order mark or convert it to UTF-8' -f (Format-PathForOutputLineStart (Format-PathForOutput $item.Path)), $item.Reason)
 }
 if ($result.Hits.Count -gt 0) {
     Write-Host ''

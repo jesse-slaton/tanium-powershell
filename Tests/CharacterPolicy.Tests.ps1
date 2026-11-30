@@ -223,6 +223,19 @@ Describe 'Test-TrackedCharacters tracked names and a leading BOM' {
         $r.Text | Should -Match 'doc\.md:2:1 U\+2014 ' -Because $r.Text
     }
 
+    It 'does not let a tracked name starting with :: inject a workflow command' {
+        $repo = Join-Path $TestDrive 'colon-repo'
+        [void](New-Item -ItemType Directory -Path $repo)
+        & git -C $repo init -q
+        $name = '::error::pwned.txt'
+        [System.IO.File]::WriteAllBytes([System.IO.Path]::Combine($repo, $name), (ConvertTo-Utf8 ('x' + (Get-Text 0x00A0) + "`n")))
+        & git -C $repo add -A
+        $r = Invoke-Checker $repo
+        $r.Code | Should -Be 1 -Because $r.Text
+        ($r.Text -split "`n" | Where-Object { $_ -match '^::' }).Count | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Match 'U\+003AU\+003Aerror' -Because $r.Text
+    }
+
     It 'scans a tracked file whose name contains a newline' {
         $repo = Join-Path $TestDrive 'newline-repo'
         [void](New-Item -ItemType Directory -Path $repo)
