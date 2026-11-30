@@ -1,0 +1,80 @@
+<#
+.SYNOPSIS
+    Pre-push hook logic (issue #37): runs the same steps as .gates.toml before a push.
+
+.DESCRIPTION
+    Runner discovery, in order: $env:TANIUM_GATE_RUNNER, ~/.claude/scripts/gate-runner.py,
+    a gate-runner command on PATH. With none found it announces the fallback and runs the
+    Pester gate (Tools/Invoke-PesterGate.ps1) plus actionlint when installed. The full Pester
+    suite runs, so a push takes seconds to a minute; pre-commit is the fast hook.
+#>
+[CmdletBinding()]
+param ()
+
+$ErrorActionPreference = 'Stop'
+
+function Write-HookError { param ([string]$Message) [Console]::Error.WriteLine($Message) }
+
+# Git feeds the refs being pushed on stdin; this hook does not use them, but drain them so git
+# never sees a closed pipe.
+if ([Console]::IsInputRedirected) { $null = [Console]::In.ReadToEnd() }
+
+try {
+    Import-Module -Name (Join-Path $PSScriptRoot 'GitHooks.psm1') -Force
+    $root = Get-HookRepoRoot
+    Set-Location -LiteralPath $root
+
+    $runner = $null
+    if ($env:TANIUM_GATE_RUNNER) {
+        if (-not (Test-Path -LiteralPath $env:TANIUM_GATE_RUNNER)) {
+            throw "TANIUM_GATE_RUNNER is set but not a file: $env:TANIUM_GATE_RUNNER"
+        }
+        $runner = $env:TANIUM_GATE_RUNNER
+    }
+    else {
+        $home1 = [Environment]::GetFolderPath('UserProfile')
+        $candidate = if ($home1) { Join-Path $home1 '.claude/scripts/gate-runner.py' }
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { $runner = $candidate }
+        elseif (Get-Command -Name gate-runner -CommandType Application -ErrorAction SilentlyContinue) {
+            $runner = (Get-Command -Name gate-runner -CommandType Application | Select-Object -First 1).Source
+        }
+    }
+
+    $code = 0
+    if ($runner) {
+        $py = @('python3', 'python') | Where-Object { Get-Command -Name $_ -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
+        $pyArgs = @()
+        if (-not $py -and (Get-Command -Name py -CommandType Application -ErrorAction SilentlyContinue)) { $py = 'py'; $pyArgs = @('-3') }
+        if ($runner -like '*.py') {
+            if (-not $py) { throw 'No Python interpreter (python3, python or py) on PATH to run the gate runner.' }
+            & $py @pyArgs $runner
+        }
+        else {
+            & $runner
+        }
+        $code = $LASTEXITCODE
+    }
+    else {
+        [Console]::Error.WriteLine('pre-push: gate-runner not found; running the Pester suite directly (the .gates.toml actionlint step runs only if actionlint is on PATH).')
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot '../Invoke-PesterGate.ps1')
+        $code = $LASTEXITCODE
+        # A repository without workflows has nothing for actionlint to read, and actionlint exits
+        # non-zero on a missing directory, so only run it when the directory exists.
+        $hasWorkflows = Test-Path -LiteralPath (Join-Path $root '.github/workflows')
+        if ($code -eq 0 -and $hasWorkflows -and (Get-Command -Name actionlint -CommandType Application -ErrorAction SilentlyContinue)) {
+            & actionlint
+            $code = $LASTEXITCODE
+        }
+    }
+
+    if ($code -ne 0) {
+        Write-HookError "pre-push: the gate failed (exit $code)"
+        Write-HookError (Get-HookBypassText -Hook push)
+    }
+    exit $code
+}
+catch {
+    Write-HookError "pre-push: hook failed: $($_.Exception.Message)"
+    Write-HookError (Get-HookBypassText -Hook push)
+    exit 1
+}
