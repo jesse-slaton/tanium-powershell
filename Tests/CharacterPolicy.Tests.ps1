@@ -146,10 +146,11 @@ Describe 'Test-TrackedCharacters encoding policy' {
         $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
-    It 'skips BOM-less UTF-16 LE U+1F600 (3D D8 00 DE) as binary: it is not valid UTF-8' {
+    It 'reports BOM-less UTF-16 LE U+1F600 (3D D8 00 DE) as an unresolved encoding' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'enc.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE) })
-        $r.Code | Should -Be 0 -Because $r.Text
-        $r.Text | Should -Match 'skipped .*enc\.txt' -Because $r.Text
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'enc\.txt' -Because $r.Text
+        $r.Text | Should -Match 'UTF-16' -Because $r.Text
     }
 
     It 'reports every hit and every unresolved file, then exits 2' {

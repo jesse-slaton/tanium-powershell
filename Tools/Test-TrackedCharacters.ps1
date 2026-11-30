@@ -207,7 +207,23 @@ function ConvertFrom-FileBytes {
     # Strict UTF-8: invalid bytes throw. GetString keeps an EF BB BF prefix as U+FEFF.
     $strict = New-Object System.Text.UTF8Encoding($false, $true)
     try { $text = $strict.GetString($Bytes) }
-    catch { return @{ Status = 'binary'; Text = $null; Reason = 'not valid UTF-8' } }
+    catch {
+        # Not UTF-8. Before calling it binary, ask whether the bytes are a coherent BOM-less
+        # UTF-16 text: an even length whose little- and big-endian decodings both avoid unpaired
+        # surrogates, U+FFFD and control characters other than tab, LF, FF and CR. A file like
+        # that is a UTF-16 document whose byte order cannot be decided, so it must not be written
+        # off as binary; a real binary (a PNG, an archive) carries NUL-pair controls or lone
+        # surrogates and still skips.
+        if ($n -ge 2 -and $n % 2 -eq 0) {
+            $le = [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even)
+            $be = [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even)
+            $bad = '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
+            if (-not [regex]::IsMatch($le, $bad) -and -not [regex]::IsMatch($be, $bad)) {
+                return @{ Status = 'unresolved'; Text = $null; Reason = 'not valid UTF-8 but reads as UTF-16 in both byte orders (BOM-less UTF-16?)' }
+            }
+        }
+        return @{ Status = 'binary'; Text = $null; Reason = 'not valid UTF-8' }
+    }
 
     if ([regex]::IsMatch($text, '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F]')) {
         return @{ Status = 'unresolved'; Text = $null; Reason = 'valid UTF-8 but holds a control character other than tab, LF, FF or CR (UTF-16 without a byte order mark?)' }
