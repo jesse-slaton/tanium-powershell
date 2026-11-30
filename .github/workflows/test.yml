@@ -7,7 +7,9 @@
 # matrix because each job needs a literal shell: `shell: powershell` runs Windows PowerShell
 # 5.1 under windows-latest, while `shell: pwsh` runs PowerShell 7.
 #
-# A character-check job rejects emoji and search-hostile characters in tracked files (#64).
+# A character-check job rejects emoji and search-hostile characters in tracked files (#64). An
+# identifier-check job fails on a host, email domain, UNC path, workstation path or IP address
+# outside the public-vendor / reserved-name allowlist (#26).
 #
 # The analyzer job reports findings but never fails the build; turning its rules on is M3's
 # job (#16 tracks coverage). Coverage is not collected here, and there is no help-coverage or
@@ -169,6 +171,29 @@ jobs:
 
       - name: Check tracked files for disallowed characters
         run: ./Tools/Test-TrackedCharacters.ps1
+
+  # Fails on any host, email domain, UNC path, workstation path or IP address in a tracked file
+  # that is not a public vendor or a reserved name (#26). It prints category and position only,
+  # never the matched text. It is meant to be a required check, so it has no paths filter and
+  # always reports. The job reads only the repository, so the token needs contents: read and
+  # nothing more. The optional private list is not available in CI; it runs locally and in the
+  # gate. The allowlist is .identifier-allow.toml.
+  identifier-check:
+    name: Identifier check (hosts, paths, addresses)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tracked files for identifiers outside the allowlist
+        run: ./Tools/Test-TrackedIdentifiers.ps1
 
   # Lints the workflow files: actionlint checks their syntax and expressions (with shellcheck on
   # the run blocks when it is installed), and zizmor checks their security (permissions, injection,

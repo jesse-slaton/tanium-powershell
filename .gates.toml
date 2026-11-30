@@ -2,7 +2,10 @@
 # Runs the Pester suite under the local pwsh (Tests/, including the Unit tests) through
 # Tools/Invoke-PesterGate.ps1 (also the pre-push hook fallback), and actionlint over the
 # GitHub workflows. The characters step (Tools/Test-TrackedCharacters.ps1, #64) rejects emoji and
-# search-hostile characters in tracked files; it reads only the tree, so it is pure.
+# search-hostile characters in tracked files; it reads only the tree, so it is pure. The identifiers
+# step (Tools/Test-TrackedIdentifiers.ps1, #26) fails on a host, email domain, UNC path, workstation
+# path or IP address that is not on the public-vendor / reserved-name allowlist. It reads the tree
+# only; the optional private list (TANIUM_PRIVATE_IDENTIFIERS_FILE) is not set in the gate.
 # NOT covered here: the Windows PowerShell 5.1 leg (CI covers it) and code coverage.
 # The pester step is not marked pure: Pester also picks up gitignored *.Tests.ps1 files
 # and the result depends on the installed pwsh, so a tree-keyed cached pass could be stale.
@@ -11,5 +14,6 @@
 steps = [
   { name = "pester", run = "pwsh -NoProfile -File ./Tools/Invoke-PesterGate.ps1", skip_if_absent = "pwsh" },
   { name = "characters", run = "pwsh -NoProfile -File ./Tools/Test-TrackedCharacters.ps1", skip_if_absent = "pwsh", pure = true },
+  { name = "identifiers", run = "pwsh -NoProfile -File ./Tools/Test-TrackedIdentifiers.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "actionlint", run = "actionlint", skip_if_absent = "actionlint", pure = true },
 ]
