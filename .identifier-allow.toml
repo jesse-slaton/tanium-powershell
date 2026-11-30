@@ -47,9 +47,9 @@ ips = [
   "1.0.0.1",
 ]
 
-# "check:glob" entries skip one check for a path glob (vendored files and test fixtures only).
+# Plain path globs skip the shape checks for matching files (vendored files and test fixtures only).
 # Each needs a one-line reason in a comment above it.
 # Fixture that needs a path on a non-system drive to test drive handling.
 paths = [
-  "drive-path:Tests/Unit/TaniumFileHash-Package.Tests.ps1",
+  "Tests/Unit/TaniumFileHash-Package.Tests.ps1",
 ]

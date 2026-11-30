@@ -31,8 +31,8 @@
                      private list covers
       home-path      /Users/<name> or /home/<name> with a literal account name
       ipv4           a dotted IPv4 address outside the allowlist, the loopback range, 0.0.0.0 and
-                     255.255.255.255; a line that mentions a version is skipped, so four-part
-                     version numbers do not count
+                     255.255.255.255; a four-part number directly after a version keyword
+                     (whitespace, colon or equals between) is not an address
       private-list   a hit against the optional private list (below)
 
     Exit codes: 1 when there is any finding, 0 when clean, 2 when the scan cannot run (git failure,
@@ -58,8 +58,10 @@
              the file is rejected (exit 2). Fix the source instead of exempting a value.
       ips    documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) or a public
              resolver listed in this script ($script:PublicResolver). Same rule: no other address.
-      paths  "check:glob" entries that skip one check for a path glob (for vendored files or test
-             fixtures only; `*` and `?` stay in one segment, `**` crosses segments).
+      paths  plain repository-relative globs; a matching file skips the shape checks (for vendored
+             files or test fixtures only; `*` and `?` stay in one segment, `**` crosses segments).
+             A "category:" prefixed entry is rejected (exit 2), and the private list is never
+             skipped, so this file cannot name or switch off any check.
 
     This file is ASCII on purpose, so the character check passes on its own source.
 
@@ -181,7 +183,7 @@ function ConvertFrom-IdentifierAllowToml {
 function Get-IdentifierAllowance {
     # Validates the allowlist and returns the active sets. A literal organization value cannot be
     # listed: hosts must be reserved or a known public vendor, ips must be a documentation range
-    # or a known public resolver, paths must be "check:glob".
+    # or a known public resolver, paths must be plain globs.
     param ([string]$AllowPath)
 
     $raw = @{ hosts = @(); ips = @(); paths = @() }
@@ -209,17 +211,19 @@ function Get-IdentifierAllowance {
         else { throw "$AllowPath ips entry #$n is neither a documentation range nor a public resolver known to Test-TrackedIdentifiers.ps1. Fix the value in the source; do not exempt it." }
     }
 
+    # A path exclusion is a plain repository-relative glob and nothing else. A "category:glob"
+    # form would let a tracked edit silence one whole check, so any entry shaped like a category
+    # prefix is refused; the private list is never reachable from this file.
     $skips = New-Object 'System.Collections.Generic.List[object]'
     $n = 0
     foreach ($p in $raw.paths) {
         $n++
-        $m = [regex]::Match($p, '\A(?<check>[a-z0-9-]+):(?<glob>.+)\z')
-        if (-not $m.Success -or ($script:CheckName -notcontains $m.Groups['check'].Value)) {
-            throw "$AllowPath paths entry #$n must look like `"check:glob`" with a check from: $($script:CheckName -join ', ')."
+        if ($p -match '\A[A-Za-z0-9_-]+:') {
+            throw "$AllowPath paths entry #$n starts with a category prefix; an exclusion is a plain repository-relative glob only."
         }
-        $problem = Get-AllowGlobProblem -Glob $m.Groups['glob'].Value
+        $problem = Get-AllowGlobProblem -Glob $p
         if ($problem) { throw "$AllowPath paths entry #$n glob $problem" }
-        $skips.Add([pscustomobject]@{ Check = $m.Groups['check'].Value; Regex = (ConvertTo-GlobRegex -Glob $m.Groups['glob'].Value) })
+        $skips.Add([pscustomobject]@{ Regex = (ConvertTo-GlobRegex -Glob $p) })
     }
 
     return [pscustomobject]@{
@@ -312,8 +316,10 @@ function Find-IdentifierFinding {
             }
         }
 
-        if ($SkipCheck -notcontains 'ipv4' -and $line -notmatch '(?i)version') {
+        if ($SkipCheck -notcontains 'ipv4') {
             foreach ($m in [regex]::Matches($line, '(?<![0-9.])(?<a>(?:0|[1-9][0-9]{0,2}))\.(?<b>(?:0|[1-9][0-9]{0,2}))\.(?<c>(?:0|[1-9][0-9]{0,2}))\.(?<d>(?:0|[1-9][0-9]{0,2}))(?![0-9])(?!\.[0-9])')) {
+                # A candidate right after a version keyword is a version number, not an address.
+                if ($line.Substring(0, $m.Index) -match '(?i)version[\s:=]*\z') { continue }
                 $octets = @($m.Groups['a'].Value, $m.Groups['b'].Value, $m.Groups['c'].Value, $m.Groups['d'].Value)
                 if (@($octets | Where-Object { [int]$_ -gt 255 }).Count -gt 0) { continue }
                 if (-not (Test-IpAllowed -Address ($octets -join '.') -Allowance $Allowance)) {
@@ -391,7 +397,9 @@ function Invoke-IdentifierCheck {
     $skipped = 0
     foreach ($relative in $files) {
         $normal = $relative -replace '\\', '/'
-        $skipCheck = @($allowance.Skips | Where-Object { $normal -cmatch $_.Regex } | ForEach-Object { $_.Check })
+        # An excluded path skips the shape checks; the private list always applies to it.
+        $excluded = @($allowance.Skips | Where-Object { $normal -cmatch $_.Regex }).Count -gt 0
+        $skipCheck = if ($excluded) { @($script:CheckName | Where-Object { $_ -ne 'private-list' }) } else { @() }
 
         if ($null -ne $matcher) {
             foreach ($f in (Find-PrivateListFinding -Text $normal -Matcher $matcher)) {
@@ -411,7 +419,7 @@ function Invoke-IdentifierCheck {
         foreach ($f in (Find-IdentifierFinding -Text $decoded.Text -Allowance $allowance -SkipCheck $skipCheck)) {
             $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = $f.Cat })
         }
-        if ($null -ne $matcher -and $skipCheck -notcontains 'private-list') {
+        if ($null -ne $matcher) {
             foreach ($f in (Find-PrivateListFinding -Text $decoded.Text -Matcher $matcher)) {
                 $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = 'private-list' })
             }

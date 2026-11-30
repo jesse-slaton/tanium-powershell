@@ -19,7 +19,9 @@ $scriptPath = "C:\$VendorName\BackupChromeBookmarks.ps1"
 
 # Check if the script file exists in the specified path
 if (-not (Test-Path $scriptPath)) {
-    # Copy the script file from the current path to the specified path
+    # Copy the script file from the current path to the specified path. The target folder does
+    # not exist on a clean endpoint, and Copy-Item does not create it.
+    New-Item -ItemType Directory -Path (Split-Path -Path $scriptPath -Parent) -Force | Out-Null
     Copy-Item -Path .\BackupChromeBookmarks.ps1 -Destination $scriptPath
 }
 

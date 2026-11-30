@@ -25,6 +25,8 @@ $DependentServicesStatus = $DependentServices | Get-Service
 #$WarningPreference = 'SilentlyContinue'
 #endregion Base Variables
 
+# The log folder does not exist on a clean endpoint, and Start-Transcript does not create it.
+New-Item -ItemType Directory -Path (Split-Path -Path $LogFile -Parent) -Force | Out-Null
 Start-Transcript -Path $LogFile -Force
 Write-Output ""
 

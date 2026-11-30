@@ -130,14 +130,27 @@ Describe 'Test-TrackedIdentifiers accepts' {
         $r.Text | Should -Match 'skipped: no private list'
     }
 
-    It 'skips one check for a path when the allowlist says so, and only that path' {
-        $allow = $script:Narrow + "paths = [ `"url-host:Tests/Fixtures/**`" ]`n"
+    It 'skips a plain-glob path when the allowlist says so, and only that path' {
+        $allow = $script:Narrow + "paths = [ `"Tests/Fixtures/**`" ]`n"
         $line = 'x = "https://corp.example.invalid/"' + "`n"
         $repo = New-FixtureRepo @{ 'Tests/Fixtures/a.txt' = $line; 'Tests/Other/b.txt' = $line } -Allow $allow
         $r = Invoke-Scan $repo
         $r.Code | Should -Be 1 -Because $r.Text
         $r.Text | Should -Match 'Tests/Other/b\.txt:1:' -Because $r.Text
         $r.Text | Should -Not -Match 'Tests/Fixtures'
+    }
+}
+
+Describe 'Test-TrackedIdentifiers version suppression' {
+    It 'reports an address on a line that also mentions a version' {
+        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "server = 192.0.2.1; version = 1`n" } -Allow 'ips = [ "198.51.100.0/24" ]')
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'a\.txt:1:10 ipv4'
+    }
+
+    It 'does not report a dotted number directly after a version keyword' {
+        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "version = 1.2.3.4`nVersion: 5.6.7.8`n" } -Allow 'ips = [ "198.51.100.0/24" ]')
+        $r.Code | Should -Be 0 -Because $r.Text
     }
 }
 
@@ -149,9 +162,12 @@ Describe 'Test-TrackedIdentifiers allowlist policy' {
         @{ Name = 'a literal single-label host'; Toml = 'hosts = [ "fileserver01" ]' }
         @{ Name = 'a literal address'; Toml = 'ips = [ "198.51.100.7" ]' }
         @{ Name = 'a private-range address block'; Toml = ('ips = [ "10.0' + '.0.0/8" ]') }
-        @{ Name = 'a paths entry with an unknown check'; Toml = 'paths = [ "anything:Tests/**" ]' }
-        @{ Name = 'a paths entry that is a bare glob'; Toml = 'paths = [ "Tests/**" ]' }
-        @{ Name = 'a paths entry with an absolute glob'; Toml = 'paths = [ "url-host:/etc/**" ]' }
+        @{ Name = 'a paths entry with an unknown category prefix'; Toml = 'paths = [ "anything:Tests/**" ]' }
+        @{ Name = 'a paths entry with a url-host category prefix'; Toml = 'paths = [ "url-host:Tests/**" ]' }
+        @{ Name = 'a paths entry with an ipv4 category prefix'; Toml = 'paths = [ "ipv4:**" ]' }
+        @{ Name = 'a paths entry with a private-list category prefix'; Toml = 'paths = [ "private-list:**" ]' }
+        @{ Name = 'a paths entry with an absolute glob'; Toml = 'paths = [ "/etc/**" ]' }
+        @{ Name = 'a private-list key'; Toml = 'private-list = [ "**" ]' }
         @{ Name = 'an unknown key'; Toml = 'values = [ "x" ]' }
         @{ Name = 'a key given twice'; Toml = "hosts = [ `"example.net`" ]`nhosts = [ `"example.org`" ]" }
         @{ Name = 'something that is not an array of strings'; Toml = 'hosts = "example.net"' }
@@ -159,6 +175,12 @@ Describe 'Test-TrackedIdentifiers allowlist policy' {
         $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "ok`n" } -Allow $Toml)
         $r.Code | Should -Be 2 -Because $r.Text
         $r.Text | Should -Not -Match 'fileserver01' -Because 'the rejected value is not echoed'
+    }
+
+    It 'names the entry number when a category-prefixed path is rejected' {
+        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "ok`n" } -Allow ($script:Narrow + 'paths = [ "Tests/**", "url-host:Tests/**" ]'))
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'paths entry #2 ' -Because $r.Text
     }
 
     It 'accepts a missing allowlist file as an empty allowlist' {
@@ -209,6 +231,15 @@ Describe 'Test-TrackedIdentifiers private list' {
         $r.Text | Should -Match '\(tracked path #\d+\):0:\d+ private-list' -Because 'a tracked path is checked too, reported by position'
         $r.Text | Should -Not -Match 'fixture-word|zz-fixture' -Because 'a list entry is never printed back'
         $r.Text | Should -Not -Match 'skipped: no private list'
+    }
+
+    It 'still applies the private list to a path the allowlist excludes by glob' {
+        $repo = New-FixtureRepo @{ 'Tests/Fixtures/a.txt' = "has fixture-word here`n" } -Allow ($script:Narrow + 'paths = [ "Tests/Fixtures/**" ]')
+        $list = Join-Path $TestDrive 'outside-list3.txt'
+        [System.IO.File]::WriteAllBytes($list, (ConvertTo-Utf8 "fixture-word`n"))
+        $r = Invoke-Scan $repo -PrivateList $list
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Match 'a\.txt:1:5 private-list'
     }
 
     It 'passes clean when the list has no hit' {

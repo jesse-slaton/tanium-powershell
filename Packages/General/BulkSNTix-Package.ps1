@@ -44,6 +44,23 @@ $USER_LOC = "<SNOW_SYS_ID>"        # your location sys_id
 $CI       = "<SNOW_SYS_ID>"        # your CI sys_id
 #$ITIL     = "user@example.com"  #
 
+function Get-ServiceNowTableUri {
+    # The tenant label becomes the host of every request, so it must be one DNS label: letters,
+    # digits and hyphens only. A dot, slash, at sign, colon or anything else could redirect the
+    # credentials to another host or path.
+    param ([string]$Instance, [string]$ParameterName)
+    if ($Instance -notmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z') {
+        throw "$ParameterName is not a valid tenant name: use the first label only (letters, digits and hyphens, no dots, slashes, at signs or colons)."
+    }
+    return "https://$Instance.service-now.com/api/now/table/incident"
+}
+
+function Get-NoMailWarning {
+    # A count, never the ticket identifiers, so a CI or endpoint log carries none.
+    param ([int]$TicketCount)
+    return "No mail server: pass -SmtpServer or set SERVICENOW_SMTP_SERVER. $TicketCount ticket(s) were created; the ticket list is not mailed."
+}
+
 #region Feed File Check
 Write ""
 Write-Host -ForegroundColor GREEN "Service Now Ticket Generator"
@@ -94,7 +111,11 @@ switch($opt) {
             Write-Error "No stage tenant: pass -ServiceNowStageInstance or set SERVICENOW_STAGE_INSTANCE."
             [Environment]::Exit(97)
         }
-        $uri = "https://$ServiceNowStageInstance.service-now.com/api/now/table/incident"
+        try { $uri = Get-ServiceNowTableUri -Instance $ServiceNowStageInstance -ParameterName '-ServiceNowStageInstance' }
+        catch {
+            Write-Error $_.Exception.Message
+            [Environment]::Exit(95)
+        }
         Write ""
         Write ""
     } 
@@ -107,7 +128,11 @@ switch($opt) {
             Write-Error "No production tenant: pass -ServiceNowInstance or set SERVICENOW_INSTANCE."
             [Environment]::Exit(96)
         }
-        $uri = "https://$ServiceNowInstance.service-now.com/api/now/table/incident"
+        try { $uri = Get-ServiceNowTableUri -Instance $ServiceNowInstance -ParameterName '-ServiceNowInstance' }
+        catch {
+            Write-Error $_.Exception.Message
+            [Environment]::Exit(95)
+        }
         Write ""
         Write ""
     }
@@ -242,7 +267,7 @@ TRY {
     $FROM = $username + " " + $U_EMAIL
     $Date = Get-Date
     if (-not $SmtpServer) {
-        Write-Warning "No mail server: pass -SmtpServer or set SERVICENOW_SMTP_SERVER. The ticket list is not mailed: $TICKETLIST"
+        Write-Warning (Get-NoMailWarning -TicketCount @($TicketList).Count)
     } else {
         Send-MailMessage -From $FROM -To $TO -Subject "$SNClient Service Now Tix for $Date" -Body "$TICKETLIST" -SmtpServer $SmtpServer
     }

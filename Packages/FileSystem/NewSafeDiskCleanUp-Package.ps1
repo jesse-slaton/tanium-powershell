@@ -13,6 +13,9 @@ $StartTime = Get-Date -Format "yyyy-MM-ddTHH-mm-ss"
 $LogPath = "C:\$VendorName\Logs"
 $LogFile = "$LogPath\NewCleanup_${Thoroughness}_Completed-"
 
+# The log folder does not exist on a clean endpoint, and Start-Transcript does not create it.
+New-Item -ItemType Directory -Path $LogPath -Force | Out-Null
+
 function Get-FreeSpacePercentage {
     $drive = Get-PSDrive C
     return ($drive.Free / ($drive.Free + $drive.Used)) * 100
