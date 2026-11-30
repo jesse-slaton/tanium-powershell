@@ -10,15 +10,40 @@ BeforeAll {
 
     # A stand-in for the process object Start-Process -PassThru returns. -NotExited models a
     # wpr.exe that has not exited (so its outcome is unknown); WaitForExit reports HasExited.
+    # -ExitsAfterWaits n models a slow start: the process has not exited until WaitForExit has
+    # been called n times, and then exits with -FinalExitCode. -WaitThrows makes WaitForExit
+    # throw. Kill counts into $global:WprFakeKillCalls, which every test expects to stay 0: the
+    # start process is never killed.
     function New-FakeWprProcess {
-        param([int]$ExitCode = 0, [switch]$NotExited)
+        param(
+            [int]$ExitCode = 0,
+            [switch]$NotExited,
+            [int]$ExitsAfterWaits = 0,
+            [int]$FinalExitCode = 0,
+            [switch]$WaitThrows
+        )
+        $pending = $NotExited -or ($ExitsAfterWaits -gt 0)
         $process = [pscustomobject]@{
             Id = 42
             Handle = [IntPtr]::Zero
-            HasExited = (-not $NotExited)
-            ExitCode = $(if ($NotExited) { $null } else { $ExitCode })
+            HasExited = (-not $pending)
+            ExitCode = $(if ($pending) { $null } else { $ExitCode })
+            WaitCalls = 0
+            ExitsAfterWaits = $ExitsAfterWaits
+            FinalExitCode = $FinalExitCode
+            WaitThrows = [bool]$WaitThrows
         }
-        $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($Milliseconds) $this.HasExited }
+        $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
+            param($Milliseconds)
+            $this.WaitCalls++
+            if ($this.WaitThrows) { throw 'wait failed' }
+            if (-not $this.HasExited -and $this.ExitsAfterWaits -gt 0 -and $this.WaitCalls -ge $this.ExitsAfterWaits) {
+                $this.HasExited = $true
+                $this.ExitCode = $this.FinalExitCode
+            }
+            $this.HasExited
+        }
+        $process | Add-Member -MemberType ScriptMethod -Name Kill -Value { $global:WprFakeKillCalls++ }
         $process
     }
 
@@ -166,10 +191,17 @@ Describe 'ConvertTo-Seconds' {
 
 Describe 'InvokeWPRSession' {
     BeforeEach {
+        $global:WprFakeKillCalls = 0
+        Mock New-WprInstanceName { 'TaniumWprTest' }
         Mock Start-Process { New-FakeWprProcess -ExitCode 0 }
         Mock Wait-Process { } -RemoveParameterType InputObject
         # Invoke-Wpr returns the wpr.exe exit code.
         Mock Invoke-Wpr { 0 }
+    }
+
+    AfterEach {
+        # The start process is never killed.
+        $global:WprFakeKillCalls | Should -Be 0
     }
 
     It 'starts the profile at Light level and stops into the output file' {
@@ -178,10 +210,10 @@ Describe 'InvokeWPRSession' {
         $output | Should -Contain 'ETL file saved to C:\ETLs\pc.etl.'
         # The "stopped" message reports the wpr -stop exit code, not the wpr -start exit code.
         $output | Should -Contain 'WPR recording has stopped (wpr -stop exit code 0).'
-        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList -eq '-start CPU.light -filemode' -and $PassThru -and -not $Wait }
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList -eq '-start CPU.light -filemode -instancename TaniumWprTest' -and $PassThru -and -not $Wait }
         Should -Invoke Wait-Process -Times 1 -Exactly
         Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 5 }
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '-stop' -and $ArgumentList[1] -eq 'C:\ETLs\pc.etl' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '-stop' -and $ArgumentList[1] -eq 'C:\ETLs\pc.etl' -and $InstanceName -eq 'TaniumWprTest' }
         Should -Invoke Invoke-Wpr -Times 0 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
     }
 
@@ -189,28 +221,29 @@ Describe 'InvokeWPRSession' {
         Mock Start-Sleep { }
         $VerbosePreference = 'Continue'
         $null = InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 4>$null
-        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList -eq '-start CPU.verbose -filemode' }
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList -eq '-start CPU.verbose -filemode -instancename TaniumWprTest' }
     }
 
     It 'cancels the trace when stopped during the recording' {
         # A throw from Start-Sleep stands in for Ctrl+C or a stopped pipeline mid-sleep.
         Mock Start-Sleep { throw 'stopped' }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
         Should -Invoke Invoke-Wpr -Times 0 -Exactly -ParameterFilter { $ArgumentList -contains '-stop' }
     }
 
     It 'leaves the trace alone when wpr -start fails' {
-        # For example, another WPR trace is already running: stopping or cancelling would act on it.
-        Mock Start-Process { New-FakeWprProcess -ExitCode -984076288 }
+        # A nonzero start exit (for example, not elevated, or another trace blocking the start).
+        # No HRESULT meaning is relied on: the script reads only zero versus nonzero.
+        Mock Start-Process { New-FakeWprProcess -ExitCode -984076287 }
         Mock Start-Sleep { }
-        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw '*-start CPU.light -filemode failed with exit code -984076288*'
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw '*-start CPU.light -filemode -instancename TaniumWprTest failed with exit code -984076287*'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
         Should -Invoke Start-Sleep -Times 0 -Exactly
     }
 
     It 'never cancels an unrelated trace when wpr -start fails, and does not warn' {
-        Mock Start-Process { New-FakeWprProcess -ExitCode -984076288 }
+        Mock Start-Process { New-FakeWprProcess -ExitCode -984076287 }
         Mock Start-Sleep { }
         Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw '*failed with exit code*'
@@ -219,47 +252,129 @@ Describe 'InvokeWPRSession' {
         Should -Invoke Write-Warning -Times 0 -Exactly
     }
 
-    It 'cancels the trace it started when stopped while wpr -start was still running' {
-        # wpr.exe exits 0 (it started the trace) after the stop landed: ownership is proven.
+    It 'cancels only its own named instance when interrupted during wpr -start and wpr -start exited 0' {
+        # wpr.exe exits 0 (it started the trace) after the stop landed: the named trace exists.
         Mock Start-Sleep { }
         Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
         Mock Start-Process { New-FakeWprProcess -ExitCode 0 }
+        Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
         Should -Invoke Invoke-Wpr -Times 0 -Exactly -ParameterFilter { $ArgumentList -contains '-stop' }
         Should -Invoke Start-Sleep -Times 0 -Exactly
+        Should -Invoke Write-Warning -Times 0 -Exactly
     }
 
-    It 'leaves the trace alone when stopped while wpr -start was running and wpr -start failed' {
+    It 'settles a slow wpr -start inside the bounded wait with one named cancel and no warning' {
         Mock Start-Sleep { }
         Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
-        Mock Start-Process { New-FakeWprProcess -ExitCode -984076288 }
+        Mock Start-Process { New-FakeWprProcess -ExitsAfterWaits 1 -FinalExitCode 0 }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Write-Warning -Times 0 -Exactly
+    }
+
+    It 'issues no wpr command and no warning when stopped while wpr -start was running and wpr -start failed' {
+        # A failed start with an existing trace: the nonzero exit proves no trace of ours exists.
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -ExitCode -984076287 }
         Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
         Should -Invoke Write-Warning -Times 0 -Exactly
     }
 
-    It 'does not cancel, and warns that ownership is unverified, when wpr -start has not exited' {
-        # The explicit limitation: the start outcome cannot be read, so a trace that may belong to
-        # someone else is not cancelled speculatively.
+    It 'makes one named cancel attempt and warns with the recovery commands when no process was returned and the cancel fails' {
         Mock Start-Sleep { }
-        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
-        Mock Start-Process { New-FakeWprProcess -NotExited }
+        Mock Start-Process { throw 'stopped' }
+        Mock Invoke-Wpr { 1 } -ParameterFilter { $ArgumentList -contains '-cancel' }
         Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
-        Should -Invoke Invoke-Wpr -Times 0 -Exactly
-        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*could not be confirmed*NOT cancelled*wpr -status*' }
+        Should -Invoke Wait-Process -Times 0 -Exactly
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter {
+            $Message -like '*could not be confirmed*' -and
+            $Message -like '*TaniumWprTest*' -and
+            $Message -like '*wpr -status -instancename TaniumWprTest*' -and
+            $Message -like '*wpr -cancel -instancename TaniumWprTest*'
+        }
     }
 
-    It 'does not cancel, and warns, when stopped before Start-Process returned a process' {
+    It 'warns nothing when no process was returned and the named cancel succeeds' {
         Mock Start-Sleep { }
         Mock Start-Process { throw 'stopped' }
         Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
-        Should -Invoke Wait-Process -Times 0 -Exactly
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Write-Warning -Times 0 -Exactly
+    }
+
+    It 'makes three named cancel attempts, never kills the process, and warns when wpr -start never exits' {
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -NotExited }
+        Mock Invoke-Wpr { 1 } -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Invoke-Wpr -Times 3 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Invoke-Wpr -Times 3 -Exactly
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*could not be confirmed*not confirmed cancelled*wpr -status -instancename TaniumWprTest*' }
+        $global:WprFakeKillCalls | Should -Be 0
+    }
+
+    It 'closes the slow-start race: a failed first cancel is followed by a second once wpr -start exits 0' {
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -ExitsAfterWaits 2 -FinalExitCode 0 }
+        $script:CancelAttempt = 0
+        Mock Invoke-Wpr { $script:CancelAttempt++; if ($script:CancelAttempt -eq 1) { 1 } else { 0 } } -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Invoke-Wpr -Times 2 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Write-Warning -Times 0 -Exactly
+    }
+
+    It 'ends clean without a warning when a failed cancel is followed by a wpr -start that exited nonzero' {
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -ExitsAfterWaits 2 -FinalExitCode 5 }
+        Mock Invoke-Wpr { 1 } -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly
+        Should -Invoke Write-Warning -Times 0 -Exactly
+    }
+
+    It 'treats a throwing WaitForExit as unknown, attempts a named cancel and lets no error escape the cleanup' {
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -WaitThrows }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
+        Should -Invoke Write-Warning -Times 0 -Exactly
+    }
+
+    It 'keeps the original error and warns once when the cleanup cancel itself throws' {
+        Mock Start-Sleep { throw 'stopped' }
+        Mock Invoke-Wpr { throw 'no wpr' } -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Mock Write-Warning { }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like 'wpr -cancel -instancename TaniumWprTest failed with an error*' }
+    }
+
+    It 'issues no cancel and warns with the named recovery command when the cancel prompt is declined in the indeterminate path' {
+        Mock Start-Sleep { }
+        Mock Start-Process { throw 'stopped' }
+        Mock Write-Warning { }
+        . (Get-DecliningInvokeWPRSession -Decline 'Cancel WPR recording')
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
-        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like '*could not be confirmed*' }
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like 'wpr -cancel was not confirmed*wpr -cancel -instancename TaniumWprTest*' }
     }
 
     It 'cancels the trace and claims no ETL file when wpr -stop fails' {
@@ -268,7 +383,7 @@ Describe 'InvokeWPRSession' {
         $script:output = @()
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 | ForEach-Object { $script:output += $_ } } |
             Should -Throw '*wpr -stop C:\ETLs\pc.etl failed with exit code 3*'
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
         $script:output | Should -Not -BeLike 'ETL file saved*'
         $script:output | Should -Not -BeLike 'WPR recording has stopped*'
     }
@@ -278,7 +393,7 @@ Describe 'InvokeWPRSession' {
         Mock Invoke-Wpr { 1 } -ParameterFilter { $ArgumentList -contains '-cancel' }
         Mock Write-Warning { }
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'stopped'
-        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like 'wpr -cancel failed with exit code 1.*' }
+        Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -like 'wpr -cancel -instancename TaniumWprTest failed with exit code 1.*' }
     }
 
     It 'does not warn when wpr -cancel succeeds' {
@@ -304,7 +419,7 @@ Describe 'InvokeWPRSession' {
         { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 | ForEach-Object { $script:output += $_ } } |
             Should -Throw '*wpr -stop was not confirmed*'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly -ParameterFilter { $ArgumentList -contains '-stop' }
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
         $script:output | Should -Not -BeLike 'ETL file saved*'
     }
 
@@ -332,6 +447,160 @@ Describe 'InvokeWPRSession' {
         Should -Invoke Start-Sleep -Times 0 -Exactly
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
     }
+
+    It 'prints the instance name before the launch, and not under -WhatIf' {
+        Mock Start-Sleep { }
+        $output = @(InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5)
+        $nameIndex = [array]::IndexOf($output, 'WPR instance name: TaniumWprTest.')
+        $nameIndex | Should -BeGreaterOrEqual 0
+        $nameIndex | Should -BeLessThan ([array]::IndexOf($output, 'WPR recording has stopped (wpr -stop exit code 0).'))
+        $preview = @(InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 -WhatIf)
+        $preview.Count | Should -Be 0
+    }
+
+    It 'gives the start, the stop and the cancel the same instance name, last, in a successful run and in a failed stop' {
+        Mock Start-Sleep { }
+        $script:StartArguments = $null
+        $script:SeenInstanceNames = @()
+        Mock Start-Process { $script:StartArguments = $ArgumentList; New-FakeWprProcess -ExitCode 0 }
+        Mock Invoke-Wpr { $script:SeenInstanceNames += $InstanceName; 0 }
+
+        $null = InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5
+        $script:StartArguments | Should -BeLike '*-instancename TaniumWprTest'
+        @($script:SeenInstanceNames) | Should -Be @('TaniumWprTest')
+
+        $script:SeenInstanceNames = @()
+        Mock Invoke-Wpr { $script:SeenInstanceNames += $InstanceName; if ($ArgumentList -contains '-stop') { 3 } else { 0 } }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw '*wpr -stop*failed*'
+        @($script:SeenInstanceNames) | Should -Be @('TaniumWprTest', 'TaniumWprTest')
+    }
+
+    It 'does not run the cleanup cancel after a successful stop' {
+        # $stopped is set as soon as the stop returns 0: a later failure must not cancel a trace
+        # that has already ended. Output of the final messages throws here to simulate that.
+        Mock Start-Sleep { }
+        Mock Write-Output { if ("$InputObject" -like 'WPR recording has stopped*') { throw 'interrupted after stop' } }
+        { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 } | Should -Throw 'interrupted after stop'
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-stop' }
+        Should -Invoke Invoke-Wpr -Times 0 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+    }
+}
+
+Describe 'New-WprInstanceName' {
+    It 'returns TaniumWpr plus 16 lowercase hex characters' {
+        New-WprInstanceName | Should -MatchExactly '^TaniumWpr[0-9a-f]{16}$'
+    }
+
+    It 'returns a different name on every call' {
+        $names = 1..50 | ForEach-Object { New-WprInstanceName }
+        @($names | Select-Object -Unique).Count | Should -Be 50
+    }
+
+    It 'does not depend on the leading GUID bits, which are a timestamp in a version 7 GUID' {
+        # PowerShell 7.5+ New-Guid returns time-ordered GUIDs: two made in the same millisecond share
+        # their first 48 bits and differ only in the random tail.
+        $script:Guids = [System.Collections.Generic.Queue[string]]::new()
+        $script:Guids.Enqueue('01a22d83-14f4-733c-bb38-3fe04d866ca9')
+        $script:Guids.Enqueue('01a22d83-14f4-7a11-8c02-52d1e0f7b345')
+        Mock New-Guid { [pscustomobject]@{ Guid = $script:Guids.Dequeue() } }
+        $first = New-WprInstanceName
+        $second = New-WprInstanceName
+        $first | Should -Be 'TaniumWprbb383fe04d866ca9'
+        $second | Should -Be 'TaniumWpr8c0252d1e0f7b345'
+    }
+}
+
+Describe 'Get-WprStartOutcome' {
+    It 'is Unknown without a process object' {
+        Get-WprStartOutcome -Process $null -WaitMilliseconds 10 | Should -Be 'Unknown'
+    }
+
+    It 'is Started when the process exited 0' {
+        Get-WprStartOutcome -Process (New-FakeWprProcess -ExitCode 0) -WaitMilliseconds 10 | Should -Be 'Started'
+    }
+
+    It 'is Failed when the process exited nonzero' {
+        Get-WprStartOutcome -Process (New-FakeWprProcess -ExitCode 5) -WaitMilliseconds 10 | Should -Be 'Failed'
+    }
+
+    It 'is Unknown when the process has not exited' {
+        Get-WprStartOutcome -Process (New-FakeWprProcess -NotExited) -WaitMilliseconds 10 | Should -Be 'Unknown'
+    }
+
+    It 'is Unknown when the process exited but its exit code is unreadable' {
+        $process = New-FakeWprProcess -ExitCode 0
+        $process.ExitCode = $null
+        Get-WprStartOutcome -Process $process -WaitMilliseconds 10 | Should -Be 'Unknown'
+    }
+
+    It 'is Unknown when WaitForExit throws' {
+        Get-WprStartOutcome -Process (New-FakeWprProcess -WaitThrows) -WaitMilliseconds 10 | Should -Be 'Unknown'
+    }
+}
+
+Describe 'Invoke-Wpr' {
+    AfterEach {
+        Remove-Item -LiteralPath Function:\global:wpr.exe -ErrorAction SilentlyContinue
+    }
+
+    It 'appends -instancename <name> as the last arguments and returns the exit code' {
+        # A function shadows the native wpr.exe, so this runs on any platform and never starts WPR.
+        $global:WprFakeArgs = $null
+        function global:wpr.exe { $global:WprFakeArgs = $args; $global:LASTEXITCODE = 7 }
+        $code = Invoke-Wpr -ArgumentList '-stop', 'C:\ETLs\pc.etl' -InstanceName 'TaniumWprTest'
+        $code | Should -Be 7
+        @($global:WprFakeArgs) | Should -Be @('-stop', 'C:\ETLs\pc.etl', '-instancename', 'TaniumWprTest')
+    }
+
+    It 'requires an instance name' {
+        (Get-Command Invoke-Wpr).Parameters['InstanceName'].Attributes |
+            Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] } |
+            ForEach-Object { $_.Mandatory } | Should -Contain $true
+    }
+}
+
+Describe 'StartWPRSession-Sensor.ps1 instance identity' {
+    BeforeAll {
+        $tokens = $null
+        $errors = $null
+        $script:IdentityAst = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
+        function Get-EnclosingFunctionName {
+            param($Node)
+            while ($null -ne $Node -and $Node -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $Node = $Node.Parent }
+            if ($null -eq $Node) { $null } else { $Node.Name }
+        }
+    }
+
+    It 'calls wpr.exe from exactly one place, Invoke-Wpr, and always with -instancename' {
+        $calls = @($script:IdentityAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.CommandAst] -and $node.CommandElements[0].Extent.Text -eq 'wpr.exe'
+                }, $true))
+        $calls.Count | Should -Be 1
+        Get-EnclosingFunctionName -Node $calls[0] | Should -Be 'Invoke-Wpr'
+        $calls[0].Extent.Text | Should -BeLike '*-instancename $InstanceName'
+    }
+
+    It 'binds -InstanceName on every Invoke-Wpr call' {
+        $calls = @($script:IdentityAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-Wpr'
+                }, $true))
+        $calls.Count | Should -BeGreaterOrEqual 2
+        foreach ($call in $calls) {
+            @($call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'InstanceName' }).Count |
+                Should -Be 1
+        }
+    }
+
+    It 'ends the Start-Process argument string with -instancename' {
+        $assignments = @($script:IdentityAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$wprArguments'
+                }, $true))
+        $assignments.Count | Should -Be 1
+        $assignments[0].Right.Extent.Text | Should -BeLike '*-instancename $instanceName"'
+    }
 }
 
 Describe 'Invoke-WPRSensor' {
@@ -347,6 +616,8 @@ Describe 'Invoke-WPRSensor' {
     }
 
     BeforeEach {
+        $global:WprFakeKillCalls = 0
+        Mock New-WprInstanceName { 'TaniumWprTest' }
         Mock Wait-Process { } -RemoveParameterType InputObject
         $env:ProgramData = $TestDrive
         $script:WprTestLogDirectory = Join-Path $TestDrive 'Tanium/Logs/StartWPRSession'
@@ -404,7 +675,8 @@ Describe 'Invoke-WPRSensor' {
         "$($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })" | Should -BeLike '*An error occurred: wpr launch denied*'
         Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -Be 'Error: wpr launch denied'
         Should -Invoke Start-Sleep -Times 0 -Exactly
-        Should -Invoke Invoke-Wpr -Times 0 -Exactly
+        # No process was returned, so the cleanup makes one named cancel attempt (the mock returns 0).
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
     }
 
     It 'reports a fixed log-write failure as a warning while preserving the original error' {
@@ -429,8 +701,8 @@ Describe 'Invoke-WPRSensor' {
         $output = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath $folder -ErrorAction Continue 2>&1
         $errors = @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
         $errors.Count | Should -Be 1
-        "$($errors[0])" | Should -BeLike 'An error occurred: wpr -start CPU.light -filemode failed with exit code 5.'
-        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -Be 'Error: wpr -start CPU.light -filemode failed with exit code 5.'
+        "$($errors[0])" | Should -BeLike 'An error occurred: wpr -start CPU.light -filemode -instancename TaniumWprTest failed with exit code 5.'
+        Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -Be 'Error: wpr -start CPU.light -filemode -instancename TaniumWprTest failed with exit code 5.'
         Should -Invoke Invoke-Wpr -Times 0 -Exactly
     }
 
@@ -447,7 +719,7 @@ Describe 'Invoke-WPRSensor' {
         "$($errors[0])" | Should -BeLike 'An error occurred: wpr -stop * failed with exit code 3.'
         @($output | Where-Object { $_ -is [string] -and $_ -like 'ETL file saved*' }).Count | Should -Be 0
         Get-Content -LiteralPath (Get-ChildItem -LiteralPath $script:WprTestLogDirectory -Filter '*.log').FullName | Should -BeLike 'Error: wpr -stop * failed with exit code 3.'
-        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' }
+        Should -Invoke Invoke-Wpr -Times 1 -Exactly -ParameterFilter { $ArgumentList -contains '-cancel' -and $InstanceName -eq 'TaniumWprTest' }
     }
 
     It 'logs the error before a caller Stop preference terminates it' {

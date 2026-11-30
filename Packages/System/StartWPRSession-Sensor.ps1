@@ -5,23 +5,32 @@
     Starts a Windows Performance Recorder (WPR) session and records for a set duration.
 
 .DESCRIPTION
-    Starts a WPR recording (wpr.exe -start <profile> -filemode) with the given profile, waits
-    for the given duration, then stops it with wpr -stop, which writes an ETL file named
-    <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.etl to OutputPath. The profile is used at its Light
-    detail level, or at its Verbose level when the script is run with -Verbose. Progress
-    messages (start and stop times, the saved ETL path) are written to the output stream as
-    strings.
+    Starts a WPR recording (wpr.exe -start <profile> -filemode -instancename <name>) with the
+    given profile, waits for the given duration, then stops it with wpr -stop, which writes an
+    ETL file named <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.etl to OutputPath. The profile is used
+    at its Light detail level, or at its Verbose level when the script is run with -Verbose.
+    Progress messages (start and stop times, the saved ETL path) are written to the output
+    stream as strings.
+
+    Every run gives its trace a unique WPR instance name (TaniumWpr plus 16 hex characters) and
+    puts that name last on every wpr.exe command it issues (start, stop and cancel), so the
+    script can only ever act on the trace it started. The name is written to the output stream
+    just before the trace is launched ("WPR instance name: <name>."), so it is on record even if
+    the process is later killed.
 
     If the script body throws (an invalid duration, or an OutputPath that is empty, missing or
     not a directory), the error is written with Write-Error, and the script tries to append it
     to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in the fixed
     %ProgramData%\Tanium\Logs\StartWPRSession directory (falling back to CommonApplicationData if
-    %ProgramData% is unavailable). If wpr -start fails (for example,
-    the session is not elevated, or another WPR trace is already running), that is reported the
-    same way, and the script neither sleeps nor runs wpr -stop or wpr -cancel, so a trace
-    someone else started is left alone. If wpr -stop fails, that is reported the same way too,
-    no ETL file is claimed, and the script runs wpr -cancel so the trace does not keep running;
-    a failed wpr -cancel is written as a warning.
+    %ProgramData% is unavailable). If wpr -start fails (for example, the session is not
+    elevated), that is reported the same way, and the script neither sleeps nor runs wpr -stop
+    or wpr -cancel. On Windows 11 (WPR 10.0.26100) a named trace starts and records beside an
+    unrelated default trace, in either start order, and cancelling the named trace leaves the
+    default one running. Every command names this run's instance, so a trace someone else
+    started is left alone either way. If wpr -stop fails, that is
+    reported the same way too, no ETL file is claimed, and the script runs wpr -cancel for its
+    own instance so the trace does not keep running; a failed wpr -cancel is written as a
+    warning.
 
     The error log is written before the error, so it is written even when the caller's
     ErrorActionPreference is Stop, which turns the error into a terminating one. The log write
@@ -71,19 +80,45 @@
     start a trace. Runs on Windows PowerShell 5.1 and PowerShell 7.
 
     If the script is stopped during the recording (Ctrl+C, or the pipeline is stopped), it
-    cancels the trace with wpr -cancel, so no system-wide trace is left running and no ETL file
-    is written. A process that is killed outright runs no cleanup; end such a trace with
-    wpr -cancel.
+    cancels its own trace with wpr -cancel -instancename <name>, so no system-wide trace is left
+    running and no ETL file is written. A process that is killed outright (for example, a
+    terminated Tanium action) runs no cleanup; end such a trace with
+    wpr -cancel -instancename <name>, using the name printed first in the action output
+    ("WPR instance name: <name>."). A trace leaked by an older version of this script has no
+    name; end it with a plain wpr -cancel.
 
-    The script only cancels a trace it proved it started: wpr -start exits 0 only when it
-    started a trace, so the cancel needs exit code 0 from the wpr.exe process this run launched.
+    Ownership is settled by name, not by guessing. Each run starts its trace as a uniquely named
+    WPR instance and issues wpr -stop and wpr -cancel with the same instance name, so a cancel
+    can never reach a trace that another process started. The script reads wpr.exe exit codes
+    only (never wpr -status output, which is localized) and never kills the wpr -start process.
     If the script is stopped while wpr -start is still running, it waits up to 10 seconds for
-    that process and cancels only if it exited 0. If the outcome cannot be read (the process
-    did not exit in time, or the stop landed before wpr.exe was launched and returned), it does
-    NOT cancel, in case the trace belongs to someone else, and writes a warning telling the
-    operator to check wpr -status and run wpr -cancel if the trace is theirs. This interrupted-start
-    recovery has not been validated with a real WPR trace; a normal three-second recording was
-    validated on Windows 11 with PowerShell 5.1. The remaining limitation is tracked in issue #129.
+    that process. Exit code 0 means the trace exists and it is cancelled by name; a nonzero exit
+    code means no trace was started and nothing is run. If the outcome cannot be read (the
+    process did not exit in time, or the stop landed before wpr.exe was launched and returned),
+    it repeats the bounded settle up to three times (wait up to 10 seconds, then a named cancel,
+    which is safe even if the instance does not exist yet). If it still cannot confirm the
+    cancel, it writes a warning with the instance name and the exact recovery commands
+    (wpr -status -instancename <name>, then wpr -cancel -instancename <name> if the trace is
+    recording). A cancel that throws (for example, wpr.exe is missing) becomes a warning and
+    never hides the original error.
+
+    Validation status: validated on Windows 11 (WPR 10.0.26100) with Windows PowerShell 5.1:
+    - a 25-character instance name is accepted, a named start records, a named cancel exits 0,
+      and a second identical cancel exits -984076288;
+    - with an unrelated default trace running, wpr -cancel -instancename <absent name> exits
+      -984076288 and leaves that trace recording;
+    - named and default traces run beside each other in either start order;
+    - 173 simulated interrupts (100 randomized across 0 to 4000 ms, 60 across 0 to 1100 ms and
+      13 near 950 ms) left the endpoint clean except once: a 952 ms interrupt left a trace
+      behind, because the named cancel raced the trace being created. The script warned with the
+      instance name and the recovery command, and wpr -cancel -instancename <name> then ended
+      it. An unrelated default trace survived every sweep;
+    - a start wedged behind a 40-second shim ended in the same warning with the exact recovery
+      command, and the named cancel then cleaned the trace up.
+
+    Not validated: a run from a Tanium action under Constrained Language Mode (skipped for this
+    change) and a real Ctrl+C in an interactive console. The interrupts above were simulated by
+    stopping a PowerShell job, which stops the pipeline the same way.
 
     Error logs use the fixed location `%ProgramData%\Tanium\Logs\StartWPRSession`, independent of
     OutputPath. The package creates that directory when needed, subject to ShouldProcess. If the
@@ -144,14 +179,55 @@ function ConvertTo-Seconds {
     [int]$total
 }
 
+function New-WprInstanceName {
+    # A unique WPR instance name for one run: TaniumWpr plus 16 lowercase hex characters (25
+    # characters, letters and digits only, so it needs no quoting). A separate function so tests
+    # can mock it.
+    #
+    # The LAST 16 hex characters of the GUID are used, not the first: PowerShell 7.5 and later
+    # return a time-ordered version 7 GUID, whose leading 48 bits are a millisecond timestamp
+    # (two names made in the same millisecond would collide). The trailing 64 bits are random
+    # (62 random bits) in both version 4 (Windows PowerShell 5.1) and version 7.
+    $hex = (New-Guid).Guid -replace '[^0-9a-f]', ''
+    'TaniumWpr' + $hex.Substring($hex.Length - 16)
+}
+
 function Invoke-Wpr {
     # Runs wpr.exe with the given arguments and returns its exit code. A nonzero exit code from
     # a native command does not throw, so every caller must check it. A separate function so
     # tests can mock it.
-    param([string[]]$ArgumentList)
+    #
+    # The instance name is mandatory and appended here, as the last argument (WPR requires
+    # -instancename to be last), so no wpr.exe command can be issued without naming the trace it
+    # acts on. The exit code is the only result read; no WPR text is parsed.
+    param(
+        [string[]]$ArgumentList,
+        [Parameter(Mandatory)][string]$InstanceName
+    )
 
-    $null = & wpr.exe @ArgumentList
+    $null = & wpr.exe @ArgumentList -instancename $InstanceName
     $LASTEXITCODE
+}
+
+function Get-WprStartOutcome {
+    # Settles the outcome of 'wpr -start' from the process object this run launched. Returns
+    # 'Started' (it exited 0, so the named trace exists), 'Failed' (it exited nonzero, so no
+    # trace was started) or 'Unknown' (no process object, the wait threw or timed out, or the exit
+    # code is unreadable). Waits up to $WaitMilliseconds. Never kills the process. A separate
+    # function so tests can mock it.
+    param($Process, [int]$WaitMilliseconds)
+
+    if ($null -eq $Process) { return 'Unknown' }
+    try {
+        if (-not $Process.WaitForExit($WaitMilliseconds)) { return 'Unknown' }
+        $exitCode = $Process.ExitCode
+    }
+    catch {
+        return 'Unknown'
+    }
+    if ($null -eq $exitCode) { return 'Unknown' }
+    if ($exitCode -eq 0) { return 'Started' }
+    'Failed'
 }
 
 function Get-NativeDirectoryPath {
@@ -197,13 +273,18 @@ function InvokeWPRSession {
     function waits for 'wpr -start' to exit and checks its exit code, then uses Start-Sleep to let the trace record for the
     desired duration before issuing the stop command to end the recording session and produce the ETL file.
 
-    If 'wpr -start' exits with a nonzero code (for example, another WPR trace is already running), the function throws
-    before it sleeps, and runs neither 'wpr -stop' nor 'wpr -cancel', which would act on that other trace.
+    Every wpr.exe command carries the same per-call instance name as its last argument (-instancename <name>), and the
+    name is written to the output stream before the launch. A command can therefore only act on the trace this call
+    started, never on a trace another process owns.
 
-    The launch of 'wpr -start' is inside the cleanup scope. Exit code 0 from the wpr.exe process this call launched is
-    the only proof that it owns the trace, and the cancel is issued only with that proof. If the call is interrupted
-    during the start and the process exits 0, the trace is cancelled; if the outcome cannot be established, nothing is
-    cancelled and a warning tells the operator to check wpr -status.
+    If 'wpr -start' exits with a nonzero code (for example, the session is not elevated), the function throws before it
+    sleeps, and runs neither 'wpr -stop' nor 'wpr -cancel': no trace of this call exists.
+
+    The launch of 'wpr -start' is inside the cleanup scope. If the call is interrupted during the start and the process
+    exits 0, the named trace is cancelled. If the outcome cannot be established (no process object, or the process has
+    not exited), the function makes up to three bounded rounds of waiting up to 10 seconds and then cancelling the named
+    instance; if the cancel still cannot be confirmed, a warning gives the instance name and the recovery commands.
+    A throw from the cleanup cancel becomes a warning, and the original error is kept.
 
     Declining the start or stop prompt (-Confirm) throws, so the caller records a failure; -WhatIf returns without error.
 
@@ -239,30 +320,40 @@ function InvokeWPRSession {
 
     $profileExtension = if ($VerbosePreference -eq 'Continue') { ".verbose" } else { ".light" }
     $profileName = "$WprProfile$profileExtension"
-    $wprArguments = "-start $profileName -filemode"
+    # A unique instance name for this call. Every wpr.exe command below ends with
+    # -instancename <this name>, so each one can only act on the trace this call starts.
+    $instanceName = New-WprInstanceName
+    $wprArguments = "-start $profileName -filemode -instancename $instanceName"
 
     # Distinguish the two reasons ShouldProcess returns false. -WhatIf is a preview: return
     # without starting anything, so the failure flag stays false and the run exits 0. A declined
     # -Confirm prompt is a refused run, so throw so the caller records the failure and exits 1.
     # $WhatIfPreference is dynamically scoped, so it reflects the caller's -WhatIf here.
-    if (-not $PSCmdlet.ShouldProcess($profileName, 'Start WPR recording')) {
+    if (-not $PSCmdlet.ShouldProcess("$profileName (instance $instanceName)", 'Start WPR recording')) {
         if ($WhatIfPreference) {
             return
         }
         throw "WPR recording was not started: the start prompt was declined."
     }
 
+    # The name goes to the output stream before the launch, so the operator has the recovery
+    # handle (wpr -cancel -instancename <name>) even if this process is later killed outright
+    # and no finally block runs. This point is only reached when the start was not previewed.
+    Write-Output "WPR instance name: $instanceName."
+
     # The trace is system-wide and outlives this script, so everything from the launch of
     # 'wpr -start' onward is inside one try, and the finally block cancels the trace if the
     # script is stopped (Ctrl+C, a stopped pipeline) or fails before 'wpr -stop' has run.
     #
-    # The cancel is only ever issued for a trace this invocation provably started. wpr -start
-    # exits 0 only when it started a trace; when another trace is already running (or the
-    # session is not elevated) it exits nonzero. So ownership is proven by exit code 0 from the
-    # wpr.exe process this invocation launched, and by nothing else. Start-Process is not given
-    # -Wait: with -Wait an interruption would leave no process object, and so no way to learn
-    # the outcome. Without it the process object is held here, so an interrupted wait can still
-    # be settled in the finally block.
+    # Every cancel names this invocation's instance, so it can only ever reach a trace this
+    # invocation started; another process's trace has a different (or the default) name. When
+    # the start outcome is known, exit code 0 from the wpr.exe process this invocation launched
+    # means the trace exists (cancel it) and a nonzero exit means there is none (do nothing).
+    # When the outcome is not known, a bounded settle loop of named cancels covers a trace that
+    # may appear late. Start-Process is not given -Wait: with -Wait an interruption would leave
+    # no process object, and so no way to learn the outcome. Without it the process object is
+    # held here, so an interrupted wait can still be settled in the finally block. The start
+    # process is never killed.
     $wprProcess = $null
     $traceOwned = $false
     $startFailed = $false
@@ -280,7 +371,7 @@ function InvokeWPRSession {
         # Wait for 'wpr -start' to exit, so its exit code can be checked.
         Wait-Process -InputObject $wprProcess
 
-        # A failed start (another trace already running, not elevated) means this script owns no
+        # A failed start (for example, the session is not elevated) means this script owns no
         # trace, so it must not stop or cancel one.
         if ($wprProcess.ExitCode -ne 0) {
             $startFailed = $true
@@ -293,44 +384,65 @@ function InvokeWPRSession {
         Start-Sleep -Seconds $Seconds
 
         # Stop the WPR recording, which will complete the process and generate the ETL file.
-        if ($PSCmdlet.ShouldProcess($OutputFile, 'Stop WPR recording')) {
-            $stopExitCode = Invoke-Wpr -ArgumentList '-stop', $OutputFile
+        if ($PSCmdlet.ShouldProcess("$OutputFile (instance $instanceName)", 'Stop WPR recording')) {
+            $stopExitCode = Invoke-Wpr -ArgumentList '-stop', $OutputFile -InstanceName $instanceName
             if ($stopExitCode -ne 0) {
                 throw "wpr -stop $OutputFile failed with exit code $stopExitCode."
             }
+            # Set as soon as the stop has succeeded, so an interrupt after this point does not
+            # run the cleanup cancel against a trace that has already ended.
+            $stopped = $true
         }
         elseif (-not $WhatIfPreference) {
             # A -Confirm prompt was declined (not -WhatIf): leave the trace to the finally block's
             # cancel, and fail the run rather than claim an ETL file.
             throw "wpr -stop was not confirmed, so the recording was not stopped."
         }
-        $stopped = $true
+        else {
+            # -WhatIf: nothing was started or stopped, so there is nothing to clean up.
+            $stopped = $true
+        }
     }
     finally {
         if (-not $stopped -and -not $startFailed) {
-            if (-not $traceOwned) {
-                # Interrupted (or failed to launch) before the start outcome was read. Settle it from
-                # the process this invocation launched: exit code 0 proves it started the trace.
-                $exited = $false
-                if ($null -ne $wprProcess) {
-                    try { $exited = $wprProcess.WaitForExit(10000) } catch { $exited = $false }
-                }
-                if ($exited -and $wprProcess.ExitCode -eq 0) {
-                    $traceOwned = $true
-                }
-                elseif ($exited -and $null -ne $wprProcess.ExitCode) {
-                    # The start failed, so no trace of ours exists; leave any other trace alone.
-                }
-                else {
-                    Write-Warning "The WPR start did not finish, so it could not be confirmed whether this run started a trace. The trace was NOT cancelled, in case it belongs to another process. Check with wpr -status, and end the trace with wpr -cancel if it is yours."
-                }
-            }
-            if ($traceOwned) {
-                if ($PSCmdlet.ShouldProcess('WPR trace', 'Cancel WPR recording')) {
-                    $cancelExitCode = Invoke-Wpr -ArgumentList '-cancel'
-                    if ($cancelExitCode -ne 0) {
-                        # A warning, not a throw: a throw here would hide the error that got us here.
-                        Write-Warning "wpr -cancel failed with exit code $cancelExitCode. Check for a running WPR trace and end it with wpr -cancel if needed."
+            # Interrupted (or failed to launch) before the stop. Learn the start outcome from the
+            # process this invocation launched when it is not already known. 'Failed' means
+            # wpr -start exited nonzero, so no trace of ours exists: run nothing and say nothing.
+            $outcome = if ($traceOwned) { 'Started' } else { Get-WprStartOutcome -Process $wprProcess -WaitMilliseconds 10000 }
+            if ($outcome -ne 'Failed') {
+                # One prompt for the whole cleanup, not one per attempt.
+                if ($PSCmdlet.ShouldProcess("WPR instance $instanceName", 'Cancel WPR recording')) {
+                    # With a process object and an unknown outcome the trace may still be
+                    # starting, so a nonzero cancel is ambiguous (not created yet, or never
+                    # created): wait and try again, up to three attempts. Otherwise one attempt.
+                    $maxAttempts = if ($outcome -eq 'Unknown' -and $null -ne $wprProcess) { 3 } else { 1 }
+                    $attempts = 0
+                    while ($true) {
+                        $attempts++
+                        # A throw (for example, wpr.exe missing) must not escape the finally block
+                        # and hide the error that got us here.
+                        try { $cancelExitCode = Invoke-Wpr -ArgumentList '-cancel' -InstanceName $instanceName }
+                        catch { $cancelExitCode = $null }
+
+                        if ($cancelExitCode -eq 0) {
+                            Write-Verbose "WPR instance $instanceName was cancelled."
+                            break
+                        }
+                        if ($outcome -eq 'Started') {
+                            # The trace is known to exist, so a failed cancel leaves it running.
+                            $failure = if ($null -eq $cancelExitCode) { 'an error (wpr.exe could not be run)' } else { "exit code $cancelExitCode" }
+                            # A warning, not a throw: a throw here would hide the error that got us here.
+                            Write-Warning "wpr -cancel -instancename $instanceName failed with $failure. Check for a running WPR trace with wpr -status -instancename $instanceName and end it with wpr -cancel -instancename $instanceName if needed."
+                            break
+                        }
+                        if ($attempts -ge $maxAttempts) {
+                            Write-Warning "The WPR start did not finish, so it could not be confirmed whether this run started a trace. WPR instance $instanceName was not confirmed cancelled. Other WPR traces were not cancelled. Check with wpr -status -instancename $instanceName; if it is recording, end it with wpr -cancel -instancename $instanceName. If wpr.exe was still starting when this stopped, run the cancel again after it finishes."
+                            break
+                        }
+                        # Ambiguous nonzero: re-read the start outcome (waits up to 10 seconds).
+                        # Failed ends clean; Started cancels once more; Unknown tries again.
+                        $outcome = Get-WprStartOutcome -Process $wprProcess -WaitMilliseconds 10000
+                        if ($outcome -eq 'Failed') { break }
                     }
                 }
                 elseif (-not $WhatIfPreference) {
@@ -338,7 +450,7 @@ function InvokeWPRSession {
                     # The run already fails through the pending throw that got us here, so this only
                     # warns the operator to clean up. This path cannot be unit-tested without an
                     # interactive host to answer the prompt.
-                    Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel."
+                    Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel -instancename $instanceName."
                 }
             }
         }
