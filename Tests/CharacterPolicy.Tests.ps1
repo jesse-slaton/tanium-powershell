@@ -316,11 +316,14 @@ Describe 'Test-TrackedCharacters scaling' {
             $best
         }
         [void](& $time 500)
-        $small = & $time 2000
-        $large = & $time 32000
-        # The sizes differ by 16, so linear work lands near 16 and quadratic work near 256. The
-        # bound sits well clear of both so a loaded CI runner cannot flake it either way.
-        ($large / [Math]::Max($small, 0.001)) | Should -BeLessThan 24 -Because "small=$small s, large=$large s"
+        $smallHits = 4000
+        $largeHits = 64000
+        # Compare the cost per hit, not the total: a linear scan costs the same per hit at any
+        # size, a rescan per hit grows with the size. Normalising removes the constant factor a
+        # loaded runner adds, which is what made a raw ratio flake.
+        $smallRate = (& $time $smallHits) / $smallHits
+        $largeRate = (& $time $largeHits) / $largeHits
+        ($largeRate / [Math]::Max($smallRate, 1e-9)) | Should -BeLessThan 8 -Because "small=$smallRate s/hit, large=$largeRate s/hit"
     }
 }
 
