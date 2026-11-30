@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (186 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (187 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 164 |
+| keep | 165 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 186 |
+| total | 187 |
 
 ## Inventory
 
@@ -142,6 +142,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Packages/FileSystem/Get-PrimaryorLoggedInUserProfilePath-Package.ps1` | returns the primary or most recently used user profile path from the Tanium ADQuery inventory | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/FileSystem/Get-TaniumClientFileModificationTime-Package.ps1` | returns the last write time of a file | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Packages/FileSystem/NewSafeDiskCleanUp-Package.ps1` | rate-limited disk cleanup package (cleanup body is a placeholder) | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | cleanup body is a placeholder comment; C:\Contoso path; else none | retire |
+| `Packages/FileSystem/TaniumFileHash-Package.ps1` | outputs the hash of a file (URL-decoded FilePath and HashType parameters), reading System32 through Sysnative on a 32-bit host | platform package | yes | Complete | MACTripleDES/RIPEMD160 accepted on 5.1 only; Sysnative redirect for a 32-bit host; else none found | keep |
 | `Packages/General/BulkSNTix-Package.ps1` | interactive ServiceNow incident generator from a CSV feed | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | Send-MailMessage (removed in 7.x); PSSA false positives (Clear-Host/cls); interactive | retire |
 | `Packages/General/CreateChromeBackupScheduledTask-Package.ps1` | registers a logon scheduled task to back up Chrome bookmarks | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | hard-codes C:\Contoso path and a script not in this repo; else none | move |
 | `Packages/General/Generate-InventoryReports-Package.ps1` | generates five analysis markdown reports from INVENTORY.csv | platform package | yes | missing PARAMETER, EXAMPLE, NOTES | PSSA false positives (Write-Log local); #Requires 5.1; one-time tooling | retire |
