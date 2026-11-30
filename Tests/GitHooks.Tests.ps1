@@ -29,10 +29,34 @@ BeforeAll {
 
     $script:RepoCounter = 0
 
+    function script:ConvertTo-CleanText {
+        # Windows PowerShell 5.1 turns native stderr into error records when the caller's
+        # ErrorActionPreference is Stop (CI sets it), which would fail the test instead of
+        # returning the exit code, and any ANSI escape that reaches Pester's XML report breaks
+        # the report writer. Both are handled at the boundary: run with Continue, strip escapes.
+        param ([object[]]$Lines)
+        (($Lines | ForEach-Object { "$_" }) -join "`n") -replace "`e\[[0-9;]*[A-Za-z]", ''
+    }
+
+    function script:Invoke-Native {
+        # Runs a native command with a local Continue preference so stderr cannot terminate the
+        # test, and returns its exit code and cleaned text.
+        param ([string]$Command, [string[]]$Arguments)
+        $saved = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $out = & $Command @Arguments 2>&1
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $saved
+        }
+        [pscustomobject]@{ Code = $code; Text = (ConvertTo-CleanText $out) }
+    }
+
     function script:Invoke-Git {
         param ([string]$Repo, [string[]]$GitArgs)
-        $out = & git -C $Repo @GitArgs 2>&1 | ForEach-Object { "$_" }
-        [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+        Invoke-Native -Command 'git' -Arguments (@('-C', $Repo) + $GitArgs)
     }
 
     function script:New-HookRepo {
@@ -52,15 +76,14 @@ BeforeAll {
 
     function script:Install-Hooks {
         param ([string]$Repo, [string[]]$Extra = @())
-        $out = & pwsh -NoProfile -File (Join-Path $Repo 'Tools/Install-GitHooks.ps1') @Extra 2>&1 | ForEach-Object { "$_" }
-        [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+        Invoke-Native -Command 'pwsh' -Arguments (@('-NoProfile', '-File', (Join-Path $Repo 'Tools/Install-GitHooks.ps1')) + $Extra)
     }
 
     function script:Invoke-FixCommand {
         # Runs the printed fix command from the repository top, as a user would.
         param ([string]$Repo)
         Push-Location -LiteralPath $Repo
-        try { & pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix 2>&1 | ForEach-Object { "$_" } }
+        try { Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', 'Tools/Hooks/pre-commit.ps1', '-Fix') }
         finally { Pop-Location }
     }
 
