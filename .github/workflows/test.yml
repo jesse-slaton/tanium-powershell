@@ -176,13 +176,13 @@ jobs:
           mkdir -p "$dir"
 
           actionlint_tar="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "$dir/$actionlint_tar" \
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$dir/$actionlint_tar" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${actionlint_tar}"
           echo "${ACTIONLINT_SHA256}  $dir/$actionlint_tar" | sha256sum -c -
           tar -xzf "$dir/$actionlint_tar" -C "$dir" actionlint
 
           zizmor_tar="zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL -o "$dir/$zizmor_tar" \
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$dir/$zizmor_tar" \
             "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/${zizmor_tar}"
           echo "${ZIZMOR_SHA256}  $dir/$zizmor_tar" | sha256sum -c -
           tar -xzf "$dir/$zizmor_tar" -C "$dir" zizmor
