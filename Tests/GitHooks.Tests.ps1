@@ -40,12 +40,17 @@ BeforeAll {
 
     function script:Invoke-Native {
         # Runs a native command with a local Continue preference so stderr cannot terminate the
-        # test, and returns its exit code and cleaned text.
-        param ([string]$Command, [string[]]$Arguments)
+        # test, and returns its exit code and cleaned text. -InputText is piped to stdin when given.
+        param ([string]$Command, [string[]]$Arguments, [string]$InputText = $null)
         $saved = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $out = & $Command @Arguments 2>&1
+            if ($null -ne $InputText) {
+                $out = $InputText | & $Command @Arguments 2>&1
+            }
+            else {
+                $out = & $Command @Arguments 2>&1
+            }
             $code = $LASTEXITCODE
         }
         finally {
@@ -347,9 +352,9 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
             $runner = Join-Path $TestDrive "runner$code.py"
             Set-Content -LiteralPath $runner -Value "import sys; sys.exit($code)" -Encoding ascii
             $env:TANIUM_GATE_RUNNER = $runner
-            $out = "refs/heads/main abc refs/heads/main def`n" | & pwsh -NoProfile -File $script:PushHook 2>&1 | ForEach-Object { "$_" }
-            $LASTEXITCODE | Should -Be $code
-            if ($code -eq 1) { ($out -join "`n") | Should -Match 'git push --no-verify' }
+            $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n"
+            $r.Code | Should -Be $code
+            if ($code -eq 1) { $r.Text | Should -Match 'git push --no-verify' }
         }
     }
 
@@ -362,17 +367,15 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         try {
             $env:HOME = $emptyHome
             $env:USERPROFILE = $emptyHome
-            $out = '' | & pwsh -NoProfile -File $script:PushHook 2>&1 | ForEach-Object { "$_" }
-            $code = $LASTEXITCODE
+            $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText ''
         }
         finally {
             $env:HOME = $savedHome.HOME
             $env:USERPROFILE = $savedHome.USERPROFILE
         }
-        $text = $out -join "`n"
-        if ($text -match 'gate-runner not found') {
-            $code | Should -Be 0
-            $text | Should -Match 'stub pester gate ran'
+        if ($r.Text -match 'gate-runner not found') {
+            $r.Code | Should -Be 0
+            $r.Text | Should -Match 'stub pester gate ran'
         }
         else {
             Set-ItResult -Skipped -Because 'a gate-runner command is on PATH of this machine, so the fallback is not reachable'
