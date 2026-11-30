@@ -341,12 +341,13 @@ function Get-ScriptFunctionDefinition {
 
     .DESCRIPTION
         Parses the file with the PowerShell AST and keeps only the function definitions that
-        are direct children of the script's top-level statement list (its EndBlock). A function
+        are direct children of the script's BeginBlock or EndBlock statement list. A function
         nested inside a control-flow statement, such as if ($false) { function ... }, is not
         extracted, so dot-sourcing the result never defines a function the script itself would
-        not define. Dot-source the result in BeforeAll to test those functions while never
-        executing the script's top-level code (which may change registry, network adapters,
-        services, or files).
+        not define. A script with begin/process/end blocks keeps its top-level functions in the
+        begin block, so those are included too. Dot-source the result in BeforeAll to test
+        those functions while never executing the script's top-level code (which may change
+        registry, network adapters, services, or files).
 
         The returned script block is built from copies of the original AST nodes, so every
         function keeps the script's file path and line numbers. Pester CodeCoverage pointed at
@@ -385,11 +386,15 @@ function Get-ScriptFunctionDefinition {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
     if ($errors.Count -gt 0) { throw "Cannot parse '$Path': $($errors[0].Message)" }
 
-    # Only functions that are direct children of the script's EndBlock statement list. A
-    # function nested inside a control-flow statement (for example if ($false) { function
-    # ... }) is a deeper child and must not be extracted, or dot-sourcing would define a
-    # function the script itself never defines.
-    $statements = @(if ($ast.EndBlock) { $ast.EndBlock.Statements })
+    # Only functions that are direct children of the script's BeginBlock or EndBlock
+    # statement list. A function nested inside a control-flow statement (for example
+    # if ($false) { function ... }) is a deeper child and must not be extracted, or
+    # dot-sourcing would define a function the script itself never defines. A script with
+    # begin/process/end blocks keeps its top-level functions in the begin block, so those
+    # are included here too.
+    $statements = @()
+    if ($ast.BeginBlock) { $statements += @($ast.BeginBlock.Statements) }
+    if ($ast.EndBlock) { $statements += @($ast.EndBlock.Statements) }
     $functions = @($statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] })
     if ($Name) { $functions = @($functions | Where-Object { $Name -contains $_.Name }) }
     if ($functions.Count -eq 0) { throw "No matching top-level functions in '$Path'." }

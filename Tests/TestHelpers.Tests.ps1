@@ -323,6 +323,22 @@ function Get-B { 'b' }
         Get-A | Should -Be 'a'
         Get-Command Get-B -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
     }
+
+    It 'extracts a function defined in a begin block and runs no begin-block code' {
+        $beginMarker = Join-Path $script:Root 'begin.marker'
+        $beginQuoted = $beginMarker.Replace("'", "''")
+        $content = @"
+param([string]`$ComputerName = 'localhost')
+begin {
+    Set-Content -LiteralPath '$beginQuoted' -Value 'ran'
+    function Get-Thing { 'thing' }
+}
+"@
+        $path = Add-Fixture -Root $script:Root -RelativePath 'Sensors/Get-Thing.ps1' -Content $content
+        . (Get-ScriptFunctionDefinition -Path $path)
+        Get-Thing | Should -Be 'thing'
+        Test-Path -LiteralPath $beginMarker | Should -BeFalse
+    }
 }
 
 Describe 'Register-CommandStub and Remove-CommandStub' {
