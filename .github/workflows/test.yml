@@ -145,3 +145,59 @@ jobs:
             Sort-Object ScriptName, Line |
             Format-Table -AutoSize ScriptName, Line, RuleName, Message |
             Out-String -Width 400
+
+  # Lints the workflow files: actionlint checks their syntax and expressions (with shellcheck on
+  # the run blocks when it is installed), and zizmor checks their security (permissions, injection,
+  # pinning, dangerous triggers). It is meant to be a required check, so it has no paths filter
+  # and always reports. Both tools are pinned and verified before they run; the job reads only
+  # the repository, so the token needs contents: read and nothing more.
+  workflow-lint:
+    name: Workflow lint (actionlint, zizmor)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actionlint is verified against the release's published checksums file. zizmor publishes no
+      # checksums file, so its digest was taken from the release asset itself when the pin was set.
+      - name: Install pinned actionlint and zizmor
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ZIZMOR_VERSION: 1.33.1
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/workflow-lint"
+          mkdir -p "$dir"
+
+          actionlint_tar="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$dir/$actionlint_tar" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${actionlint_tar}"
+          echo "${ACTIONLINT_SHA256}  $dir/$actionlint_tar" | sha256sum -c -
+          tar -xzf "$dir/$actionlint_tar" -C "$dir" actionlint
+
+          zizmor_tar="zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$dir/$zizmor_tar" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/${zizmor_tar}"
+          echo "${ZIZMOR_SHA256}  $dir/$zizmor_tar" | sha256sum -c -
+          tar -xzf "$dir/$zizmor_tar" -C "$dir" zizmor
+
+          # The tools are run by full path, not through GITHUB_PATH, so this job writes no
+          # environment file.
+          "$dir/actionlint" -version
+          "$dir/zizmor" --version
+
+      - name: actionlint
+        # No file arguments: actionlint finds the nearest .github/workflows and lints every YAML
+        # file in it, so a workflow saved as .yaml is covered too. A *.yml glob would skip those.
+        run: |
+          "$RUNNER_TEMP/workflow-lint/actionlint"
+
+      - name: zizmor
+        run: |
+          "$RUNNER_TEMP/workflow-lint/zizmor" --offline .github/workflows/

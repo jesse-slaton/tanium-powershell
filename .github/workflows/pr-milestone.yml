@@ -49,8 +49,8 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
-      issues: read
-      pull-requests: write
+      issues: read # reads the milestone of the referenced issues
+      pull-requests: write # sets the milestone on this pull request
     concurrency:
       group: pr-milestone-${{ github.event.pull_request.number }}
       cancel-in-progress: true

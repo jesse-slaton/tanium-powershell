@@ -61,7 +61,7 @@ jobs:
           fi
 
       - name: Install gitleaks
-        run: |
+        run: | # zizmor: ignore[github-env] appends a path built from RUNNER_TEMP and constants only, never PR content; the binary is sha256-verified first
           set -euo pipefail
           dir="$RUNNER_TEMP/gitleaks"
           mkdir -p "$dir"
