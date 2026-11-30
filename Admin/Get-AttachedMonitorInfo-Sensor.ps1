@@ -301,8 +301,12 @@ begin {
             return $ManufacturerHash
         }
 
+        #Stage the entries and merge only after the whole file loads, so a failure part-way
+        #through leaves the built-in table untouched, as the warning says.
+        $csvEntries = @{}
         try {
-            Import-Csv -LiteralPath $Path -ErrorAction Stop | ForEach-Object { $ManufacturerHash[$_."#Fields:ID"] = $_.Manufacturer }
+            Import-Csv -LiteralPath $Path -ErrorAction Stop | ForEach-Object { $csvEntries[$_."#Fields:ID"] = $_.Manufacturer }
+            foreach ($code in $csvEntries.Keys) { $ManufacturerHash[$code] = $csvEntries[$code] }
         }
         catch {
             Write-Warning "Cannot read the manufacturer CSV '$Path'; using the built-in table only. $($_.Exception.Message)"

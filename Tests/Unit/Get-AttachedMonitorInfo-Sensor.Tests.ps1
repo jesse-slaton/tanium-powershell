@@ -200,6 +200,19 @@ Describe 'Import-ManufacturerCsv' {
         $result['HPN'] | Should -Be 'HP'
     }
 
+    It 'leaves the built-in table unchanged when the CSV fails part-way through' {
+        Mock Import-Csv {
+            [pscustomobject]@{ '#Fields:ID' = 'HPN'; Manufacturer = 'OverriddenHP' }
+            throw 'malformed row'
+        }
+        $csv = Join-Path $TestDrive 'halfbad.csv'
+        Set-Content -LiteralPath $csv -Value 'anything'
+        $result = Import-ManufacturerCsv -Path $csv -ManufacturerHash @{ HPN = 'HP' } -WarningVariable warnings -WarningAction SilentlyContinue
+        @($warnings).Count | Should -Be 1
+        $result['HPN'] | Should -Be 'HP'
+        $result.Count | Should -Be 1
+    }
+
     It 'warns instead of passing through a non-terminating read error' {
         # Import-Csv reports some read failures as non-terminating errors; without
         # -ErrorAction Stop they bypass the catch and the documented warning.
