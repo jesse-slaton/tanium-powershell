@@ -1,10 +1,17 @@
+# The license holder is supplied by the caller; nothing about an organization is stored here.
+# The seal below stays REDACTED: paste your own license block to use a real key.
+param (
+    [string]$LicenseName = 'Example Organization, Inc.',
+    [string]$LicenseOrg = $LicenseName
+)
+
 $DBVisLicense = @"
 # DbVisualizer license key
 dbvis.license.product        = DbVisualizer
 dbvis.license.edition        = Personal
 dbvis.license.id             = 000000000 / Enterprise License
-dbvis.license.name           = CONTOSO INSURANCE SERVICES, LLC
-dbvis.license.org            = CONTOSO INSURANCE SERVICES, LLC
+dbvis.license.name           = $LicenseName
+dbvis.license.org            = $LicenseOrg
 dbvis.license.activation     = 2020-12-21
 dbvis.license.expire         = 2099-01-01
 dbvis.license.upgrade.expire = 2021-12-23

@@ -8,13 +8,13 @@
     and generates a detailed inventory CSV with metadata, analysis, and recommendations.
 
 .PARAMETER RootPath
-    The root directory to analyze (default: D:\Dev\PowerShell-Projects)
+    The root directory to analyze (default: the current directory)
 
 .PARAMETER OutputCsv
-    Path to the output CSV file (default: INVENTORY.csv in root)
+    Path to the output CSV file (default: INVENTORY.csv under RootPath)
 
 .PARAMETER SummaryOutput
-    Path to the summary markdown file (default: INVENTORY-SUMMARY.md in root)
+    Path to the summary markdown file (default: INVENTORY-SUMMARY.md under RootPath)
 
 .EXAMPLE
     .\Create-ScriptInventory.ps1
@@ -23,13 +23,13 @@
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$RootPath = "D:\Dev\PowerShell-Projects",
+    [string]$RootPath = (Get-Location).Path,
 
     [Parameter()]
-    [string]$OutputCsv = "D:\Dev\PowerShell-Projects\INVENTORY.csv",
+    [string]$OutputCsv = (Join-Path $RootPath "INVENTORY.csv"),
 
     [Parameter()]
-    [string]$SummaryOutput = "D:\Dev\PowerShell-Projects\INVENTORY-SUMMARY.md"
+    [string]$SummaryOutput = (Join-Path $RootPath "INVENTORY-SUMMARY.md")
 )
 
 function Get-ScriptHelp {

@@ -3,7 +3,13 @@
 # Set-ClientAuthenticationCertstoJSON.ps1
 #================================================
 
-$OutputDir = 'C:\DesktopSupportTools\TaniumOutput'
+# State location: files go under C:\<VendorName>. The default VendorName is Tanium-Utilities.
+# An endpoint that already holds files under a different folder name keeps using them only if
+# you pass that name as -VendorName.
+param (
+    [string]$VendorName = 'Tanium-Utilities',
+    [string]$OutputDir = "C:\$VendorName\TaniumOutput"
+)
 $CertJSON = $OutputDir + '\ClientAuthenticationCerts.json'
 $Paths = @("Cert:\CurrentUser\My","Cert:\LocalMachine\My")
 $ArrayofCerts = @()

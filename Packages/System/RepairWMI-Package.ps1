@@ -1,7 +1,17 @@
+# State location, two names that an operator can override:
+#   -VendorName  the registry key HKLM:\SYSTEM\Setup\<VendorName> that holds the run counts
+#   -WorkFolder  the folder for the WMI backup and the log (default C:\<VendorName>)
+# The default VendorName is Tanium-Utilities. An endpoint that already holds run counts or
+# backups under different names keeps using them only if you pass those names; otherwise the
+# script starts fresh (the run count restarts at 1).
+param (
+    [string]$VendorName = "Tanium-Utilities",
+    [string]$WorkFolder = "C:\$VendorName"
+)
+
 #region Base Variables
 $StartTime = Get-Date -format "yyyy-MM-dd HH.mm tt"
 $HostName = "$env:COMPUTERNAME"
-$WorkFolder = "C:\DesktopSupportTools"
 $WMIBackupFolder = "$WorkFolder\WMIBackup"
 $WMIBackupFile = ("$WMIBackupFolder\$($Hostname)-$($StartTime).WMI_Backup").Replace(' ', '_')
 $LogFile = ("$WorkFolder\Logs\RepairWMI-$($StartTime).log").Replace(' ', '_')
@@ -191,38 +201,38 @@ function TestRegistry {
 #endregion Functions
 
 #region Add Last Run Count and Date to the Registry
-If ((Test-Path -Path "$SetupKey\Contoso") -eq $False ) {
+If ((Test-Path -Path "$SetupKey\$VendorName") -eq $False ) {
     Try {
-        New-Item $SetupKey -Name "Contoso" -ErrorAction Stop
-        $ContosoKey = "$SetupKey\Contoso"    
+        New-Item $SetupKey -Name $VendorName -ErrorAction Stop
+        $StateKey = "$SetupKey\$VendorName"
     }
     Catch {
         $ErrorMessage = $_.Exception.Message
-        Throw "Error: Could not create the Contoso registry key $ErrorMessage"     
+        Throw "Error: Could not create the $VendorName registry key $ErrorMessage"
     }
     
 }
 Else {
-    $ContosoKey = "$SetupKey\Contoso"    
+    $StateKey = "$SetupKey\$VendorName"
 }
-$RCVNExists = Get-ItemProperty -Path $ContosoKey -Name $RunCountValueName -ErrorAction SilentlyContinue
+$RCVNExists = Get-ItemProperty -Path $StateKey -Name $RunCountValueName -ErrorAction SilentlyContinue
 If (!($RCVNExists)) {
-    Set-ItemProperty -Path $ContosoKey -Name $RunCountValueName -Value 1 -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path $StateKey -Name $RunCountValueName -Value 1 -ErrorAction SilentlyContinue
 }
 else {
-    [INT]$RunCountValue = (Get-ItemProperty -Path $ContosoKey -Name $RunCountValueName -ErrorAction SilentlyContinue).$($RunCountValueName)
+    [INT]$RunCountValue = (Get-ItemProperty -Path $StateKey -Name $RunCountValueName -ErrorAction SilentlyContinue).$($RunCountValueName)
     If (IsNumeric($RunCountValue) -eq $true) {
         $RunCountValue++
         Write-Host "$(Get-OrdinalNumber $RunCountValue) attempt at repairing WMI."
-        Set-ItemProperty -Path $ContosoKey -Name $RunCountValueName -Value $RunCountValue -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $StateKey -Name $RunCountValueName -Value $RunCountValue -ErrorAction SilentlyContinue
     }
     Else {
-        Set-ItemProperty -Path $ContosoKey -Name $RunCountValueName -Value 2 -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $StateKey -Name $RunCountValueName -Value 2 -ErrorAction SilentlyContinue
         Write-Warning "Could not determine the number of times run.  This is at least the 2nd time."
     }
     
 }
-Set-ItemProperty -Path $ContosoKey -Name $LastDateRunValueName -Value $StartTime -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $StateKey -Name $LastDateRunValueName -Value $StartTime -ErrorAction SilentlyContinue
 #endregion Last Run Count and Date
 
 #region Backup WMI
@@ -356,23 +366,23 @@ If ($TestRegistry -eq $False) {
 #endregion Tanium Client Core Health Tests
 
 #region Add Successful Run Count and Date to Registry
-$SCVNExists = Get-ItemProperty -Path $ContosoKey -Name $SuccessCountValueName -ErrorAction SilentlyContinue
+$SCVNExists = Get-ItemProperty -Path $StateKey -Name $SuccessCountValueName -ErrorAction SilentlyContinue
 If (!($SCVNExists)) {
-    Set-ItemProperty -Path $ContosoKey -Name $SuccessCountValueName -Value 1 -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path $StateKey -Name $SuccessCountValueName -Value 1 -ErrorAction SilentlyContinue
 }
 else {
-    [INT]$SuccessCountValue = (Get-ItemProperty -Path $ContosoKey -Name $SuccessCountValueName -ErrorAction SilentlyContinue).$($SuccessCountValueName)
+    [INT]$SuccessCountValue = (Get-ItemProperty -Path $StateKey -Name $SuccessCountValueName -ErrorAction SilentlyContinue).$($SuccessCountValueName)
     If (IsNumeric($SuccessCountValue) -eq $true) {
         Write-Host "$(Get-OrdinalNumber $SuccessCountValue) succesful attempt at repairing WMI."
-        Set-ItemProperty -Path $ContosoKey -Name $SuccessCountValueName -Value $SuccessCountValue -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $StateKey -Name $SuccessCountValueName -Value $SuccessCountValue -ErrorAction SilentlyContinue
     }
     Else {
-        Set-ItemProperty -Path $ContosoKey -Name $SuccessCountValueName -Value 2 -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $StateKey -Name $SuccessCountValueName -Value 2 -ErrorAction SilentlyContinue
         Write-Warning "Could not determine the number of times run successfully.  This is at least the 2nd time."
 
     }
 }
-Set-ItemProperty -Path $ContosoKey -Name $LastSuccessfulRepairValueName -Value $StartTime -ErrorAction SilentlyContinue
+Set-ItemProperty -Path $StateKey -Name $LastSuccessfulRepairValueName -Value $StartTime -ErrorAction SilentlyContinue
 #endregion Add Successful Run Count and Date
 
 #End Transcription

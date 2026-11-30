@@ -1,8 +1,13 @@
 # Example PowerShell script to decode UTF-8 username and schedule a task
 
+# State location: the backup script lives in C:\<VendorName>. The default VendorName is
+# Tanium-Utilities. An endpoint that already holds the script under a different folder name
+# keeps using it only if you pass that name as -VendorName; otherwise a new copy is made.
 param (
     [Parameter(Mandatory=$true)]
-    [string]$encodedUsername
+    [string]$encodedUsername,
+
+    [string]$VendorName = "Tanium-Utilities"
 )
 
 # Decode the username
@@ -10,7 +15,7 @@ $decodedBytes = [System.Convert]::FromBase64String($encodedUsername)
 $decodedUsername = [System.Text.Encoding]::UTF8.GetString($decodedBytes)
 
 # Path to your PowerShell script you want to schedule
-$scriptPath = "C:\Contoso\BackupChromeBookmarks.ps1"
+$scriptPath = "C:\$VendorName\BackupChromeBookmarks.ps1"
 
 # Check if the script file exists in the specified path
 if (-not (Test-Path $scriptPath)) {
