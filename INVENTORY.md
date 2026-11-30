@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (187 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (188 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 165 |
+| keep | 166 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 187 |
+| total | 188 |
 
 ## Inventory
 
@@ -213,6 +213,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Packages/Templates/RateLimiting-Helpers.ps1` | copy-paste rate-limiting helper functions for platform packages | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Sensors/General/Generate-RenamePlan-Sensor.ps1` | generates RENAME_PLAN.csv renaming proposals from INVENTORY.csv | sensor | yes | missing PARAMETER, EXAMPLE, NOTES | #Requires 5.1; one-time tooling; none else | retire |
 | `Sensors/Get-ComputerInfo.ps1` | reports the computer model (Lenovo-aware) | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject; references undefined $system (should be $ComputerSystem); Write-Host | fix |
+| `Sensors/Get-NETFrameworkCryptoSettings-Sensor.ps1` | reports the .NET Framework SystemDefaultTlsVersions and SchUseStrongCrypto registry settings from the 64-bit registry view, one pipe-delimited line of eight True/False values | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeAddIns-Sensor.ps1` | lists Office add-ins from the registry, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeCOMAddins-Sensor.ps1` | lists Office COM add-ins from the Click-to-Run platform hive, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-PrimaryUserManager.ps1` | reports the primary user's manager from the Tanium ADQuery inventory | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
