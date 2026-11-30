@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
-      issues: read # reads the labels or milestone of the referenced issues
+      issues: read # reads the labels of the referenced issues
       pull-requests: write # sets the labels on this pull request
     concurrency:
       group: pr-labels-${{ github.event.pull_request.number }}
