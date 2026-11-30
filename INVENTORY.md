@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (185 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (186 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 163 |
+| keep | 164 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 185 |
+| total | 186 |
 
 ## Inventory
 
@@ -51,6 +51,7 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Admin/FileSystem/Set-TaniumClientDeployDbFile-Package.ps1` | sets the global path to the Tanium Client Deploy SQLite database | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Admin/FileSystem/Test-TaniumClientPatchXmlFile-Package.ps1` | validates each Tanium Client Patch XML file and reports IsValidXml | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Admin/FileSystem/Update-TaniumClientPatchCabFile-Package.ps1` | downloads a fresh Patch wsusscn2.cab into the local scans folder | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
+| `Admin/Get-AttachedMonitorInfo-Sensor.ps1` | reports the monitors attached to one or more computers from the root\WMI EDID classes; Windows-only reference for admins to run or adapt (Get-MonitorInfo does the work) | admin/API script | no | Complete | none found | keep |
 | `Admin/GetGeoIP-Sensor.ps1` | defines Get-GeoIP, a read-only IPv4 geolocation lookup against the ip-api.com JSON service (dot-source the file, then call the function) | admin/API script | no | Complete | none found | keep |
 | `Admin/Office/Disable-TaniumClientDeploy-Package.ps1` | sets the registry flag that disables the Tanium Client Deploy extension | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Admin/Office/Enable-TaniumClientDeploy-Package.ps1` | sets the registry flag that enables the Tanium Client Deploy extension | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
