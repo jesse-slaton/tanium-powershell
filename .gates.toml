@@ -1,7 +1,8 @@
 # Local pre-push gate for the orchestrate gate-runner (scripts/gate-runner.py).
 # Runs the Pester suite under the local pwsh (Tests/, including the Unit tests) through
 # Tools/Invoke-PesterGate.ps1 (also the pre-push hook fallback), and actionlint over the
-# GitHub workflows.
+# GitHub workflows. The characters step (Tools/Test-TrackedCharacters.ps1, #64) rejects emoji and
+# search-hostile characters in tracked files; it reads only the tree, so it is pure.
 # NOT covered here: the Windows PowerShell 5.1 leg (CI covers it) and code coverage.
 # The pester step is not marked pure: Pester also picks up gitignored *.Tests.ps1 files
 # and the result depends on the installed pwsh, so a tree-keyed cached pass could be stale.
@@ -9,5 +10,6 @@
 [prep_pr]
 steps = [
   { name = "pester", run = "pwsh -NoProfile -File ./Tools/Invoke-PesterGate.ps1", skip_if_absent = "pwsh" },
+  { name = "characters", run = "pwsh -NoProfile -File ./Tools/Test-TrackedCharacters.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "actionlint", run = "actionlint", skip_if_absent = "actionlint", pure = true },
 ]

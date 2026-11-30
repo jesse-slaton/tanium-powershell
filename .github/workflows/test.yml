@@ -7,6 +7,8 @@
 # matrix because each job needs a literal shell: `shell: powershell` runs Windows PowerShell
 # 5.1 under windows-latest, while `shell: pwsh` runs PowerShell 7.
 #
+# A character-check job rejects emoji and search-hostile characters in tracked files (#64).
+#
 # The analyzer job reports findings but never fails the build; turning its rules on is M3's
 # job (#16 tracks coverage). Coverage is not collected here, and there is no help-coverage or
 # compatibility step: this repository has no Scripts/ folder, and the compatibility settings
@@ -145,6 +147,28 @@ jobs:
             Sort-Object ScriptName, Line |
             Format-Table -AutoSize ScriptName, Line, RuleName, Message |
             Out-String -Width 400
+
+  # Rejects emoji and search-hostile characters (zero-width, no-break space, bidi controls,
+  # typographic quotes and dashes in code) in every tracked file (#64). It is meant to be a
+  # required check, so it has no paths filter and always reports. The job reads only the
+  # repository, so the token needs contents: read and nothing more. Exclusions live in
+  # .emoji-allow.toml.
+  character-check:
+    name: Character check (emoji, search-hostile characters)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tracked files for disallowed characters
+        run: ./Tools/Test-TrackedCharacters.ps1
 
   # Lints the workflow files: actionlint checks their syntax and expressions (with shellcheck on
   # the run blocks when it is installed), and zizmor checks their security (permissions, injection,
