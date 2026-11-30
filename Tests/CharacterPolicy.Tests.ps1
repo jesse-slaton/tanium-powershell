@@ -218,11 +218,17 @@ Describe 'Test-TrackedCharacters scaling' {
         $time = {
             param ([int]$Hits)
             $text = ($nbsp * $Hits) + "`n"
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $found = @(Find-DisallowedCharacter -Text $text -Path 'wide.txt' -IsMarkdown $false)
-            $sw.Stop()
-            if ($found.Count -ne $Hits) { throw "expected $Hits hits, got $($found.Count)" }
-            $sw.Elapsed.TotalSeconds
+            # Best of three: a single timed run on a loaded machine can double, which would make
+            # this test flake without any change in the code under test.
+            $best = [double]::MaxValue
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $found = @(Find-DisallowedCharacter -Text $text -Path 'wide.txt' -IsMarkdown $false)
+                $sw.Stop()
+                if ($found.Count -ne $Hits) { throw "expected $Hits hits, got $($found.Count)" }
+                if ($sw.Elapsed.TotalSeconds -lt $best) { $best = $sw.Elapsed.TotalSeconds }
+            }
+            $best
         }
         [void](& $time 500)
         $small = & $time 4000
