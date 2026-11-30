@@ -4,7 +4,7 @@
 # repository and the user's own global hooks never run. The hooks are run by a child pwsh.
 
 BeforeDiscovery {
-    $script:HasPython = [bool](Get-Command -Name python3, python -CommandType Application -ErrorAction SilentlyContinue)
+    $script:HasPython = [bool](Get-Command -Name python3, python, py -CommandType Application -ErrorAction SilentlyContinue)
 }
 
 BeforeAll {
@@ -302,8 +302,21 @@ Describe 'pre-commit hook' {
         [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
         Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes ($script:BadFormat + "# more`n"))
         $fix = Invoke-FixCommand $script:Repo
-        ($fix -join "`n") | Should -Match 'unstaged changes'
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'unstaged changes'
+        $fix.Text | Should -Match 'git commit --no-verify'
         [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be ($script:BadFormat + "# more`n")
+    }
+
+    It '-Fix exits 1 when a problem it cannot repair remains' {
+        # A BOM-less non-ASCII file is an encoding problem: -Fix rewrites formatting only.
+        $bytes = ConvertTo-Bytes "function Get-Thing {`n    Write-Output 'caf$([char]0x00E9)'`n}`n"
+        Write-RepoFile $script:Repo 'Foo.ps1' $bytes
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'cannot repair'
+        $fix.Text | Should -Match 'encoding'
     }
 
     It 'fails loudly when the pinned analyzer version cannot be found' {

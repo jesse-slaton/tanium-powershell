@@ -59,17 +59,34 @@ try {
     }
 
     if ($Fix) {
+        # -Fix repairs formatting only. Encoding and analyzer problems, and a file whose working
+        # copy differs from the staged one, are left alone, so report them and exit non-zero
+        # rather than claiming the tree is ready to commit.
+        $unfixable = @($problems | Where-Object { $_ -notmatch 'formatting differs from Invoke-Formatter' })
+        $refused = $false
         foreach ($file in $unformatted) {
             $staged = Get-StagedBlobBytes -Path $file
             $work = [System.IO.File]::ReadAllBytes((Join-Path $root $file))
             if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$staged, [byte[]]$work)) {
                 Write-HookError "pre-commit -Fix: $file has unstaged changes; stage or stash them first."
+                $refused = $true
                 continue
             }
             $hasBom = $staged.Length -ge 3 -and $staged[0] -eq 0xEF -and $staged[1] -eq 0xBB -and $staged[2] -eq 0xBF
             $fixed = Invoke-Formatter -ScriptDefinition (ConvertFrom-HookBytes -Bytes $staged) -Settings $settings
             [System.IO.File]::WriteAllText((Join-Path $root $file), $fixed, (New-Object System.Text.UTF8Encoding -ArgumentList $hasBom))
             Write-HookError "pre-commit -Fix: reformatted $file (now: git add $file)"
+        }
+        if ($refused -or $unfixable.Count -gt 0) {
+            if ($refused) {
+                Write-HookError 'pre-commit -Fix: at least one file was not rewritten; see the messages above.'
+            }
+            if ($unfixable.Count -gt 0) {
+                Write-HookError "pre-commit -Fix: $($unfixable.Count) problem(s) that -Fix cannot repair remain:"
+                $unfixable | ForEach-Object { Write-HookError $_ }
+            }
+            Write-HookError (Get-HookBypassText -Hook commit)
+            exit 1
         }
         exit 0
     }

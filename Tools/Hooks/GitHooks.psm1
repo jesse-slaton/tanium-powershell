@@ -60,7 +60,7 @@ function Get-StagedPowerShellFile {
     #>
     [CmdletBinding()]
     param ()
-    $bytes = Invoke-GitRaw -Arguments @('diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z')
+    $bytes = Invoke-GitRaw -Arguments @('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z')
     $names = [System.Text.Encoding]::UTF8.GetString($bytes) -split "`0" | Where-Object { $_ }
     @($names | Where-Object { $_ -match '\.(ps1|psm1|psd1)$' })
 }
