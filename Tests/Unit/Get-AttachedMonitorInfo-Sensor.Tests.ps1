@@ -187,6 +187,18 @@ Describe 'Import-ManufacturerCsv' {
         "$($warnings[0])" | Should -BeLike 'Cannot read the manufacturer CSV*bad.csv*read error*'
         $result['HPN'] | Should -Be 'HP'
     }
+
+    It 'warns instead of passing through a non-terminating read error' {
+        # Import-Csv reports some read failures as non-terminating errors; without
+        # -ErrorAction Stop they bypass the catch and the documented warning.
+        Mock Import-Csv { Write-Error 'non-terminating read error' }
+        $csv = Join-Path $TestDrive 'partial.csv'
+        Set-Content -LiteralPath $csv -Value 'anything'
+        $result = Import-ManufacturerCsv -Path $csv -ManufacturerHash @{ HPN = 'HP' } -WarningVariable warnings -WarningAction SilentlyContinue -ErrorAction SilentlyContinue
+        @($warnings).Count | Should -Be 1
+        "$($warnings[0])" | Should -BeLike 'Cannot read the manufacturer CSV*partial.csv*non-terminating read error*'
+        $result['HPN'] | Should -Be 'HP'
+    }
 }
 
 Describe 'Script contract (AST)' {

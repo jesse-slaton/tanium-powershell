@@ -294,7 +294,7 @@ begin {
         }
 
         try {
-            Import-Csv -LiteralPath $Path | ForEach-Object { $ManufacturerHash[$_."#Fields:ID"] = $_.Manufacturer }
+            Import-Csv -LiteralPath $Path -ErrorAction Stop | ForEach-Object { $ManufacturerHash[$_."#Fields:ID"] = $_.Manufacturer }
         }
         catch {
             Write-Warning "Cannot read the manufacturer CSV '$Path'; using the built-in table only. $($_.Exception.Message)"
