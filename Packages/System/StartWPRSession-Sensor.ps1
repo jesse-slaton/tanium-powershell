@@ -432,11 +432,14 @@ function InvokeWPRSession {
                             # The trace is known to exist, so a failed cancel leaves it running.
                             $failure = if ($null -eq $cancelExitCode) { 'an error (wpr.exe could not be run)' } else { "exit code $cancelExitCode" }
                             # A warning, not a throw: a throw here would hide the error that got us here.
-                            Write-Warning "wpr -cancel -instancename $instanceName failed with $failure. Check for a running WPR trace with wpr -status -instancename $instanceName and end it with wpr -cancel -instancename $instanceName if needed."
+                            # -WarningAction Continue keeps a caller's $WarningPreference = 'Stop'
+                            # (or 'Inquire') from turning this into a terminating error or a prompt
+                            # inside the finally block, which would replace the original error.
+                            Write-Warning -Message "wpr -cancel -instancename $instanceName failed with $failure. Check for a running WPR trace with wpr -status -instancename $instanceName and end it with wpr -cancel -instancename $instanceName if needed." -WarningAction Continue
                             break
                         }
                         if ($attempts -ge $maxAttempts) {
-                            Write-Warning "The WPR start did not finish, so it could not be confirmed whether this run started a trace. WPR instance $instanceName was not confirmed cancelled. Other WPR traces were not cancelled. Check with wpr -status -instancename $instanceName; if it is recording, end it with wpr -cancel -instancename $instanceName. If wpr.exe was still starting when this stopped, run the cancel again after it finishes."
+                            Write-Warning -Message "The WPR start did not finish, so it could not be confirmed whether this run started a trace. WPR instance $instanceName was not confirmed cancelled. Other WPR traces were not cancelled. Check with wpr -status -instancename $instanceName; if it is recording, end it with wpr -cancel -instancename $instanceName. If wpr.exe was still starting when this stopped, run the cancel again after it finishes." -WarningAction Continue
                             break
                         }
                         # Ambiguous nonzero: re-read the start outcome (waits up to 10 seconds).
@@ -450,7 +453,7 @@ function InvokeWPRSession {
                     # The run already fails through the pending throw that got us here, so this only
                     # warns the operator to clean up. This path cannot be unit-tested without an
                     # interactive host to answer the prompt.
-                    Write-Warning "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel -instancename $instanceName."
+                    Write-Warning -Message "wpr -cancel was not confirmed, so a WPR trace may still be running; end it with wpr -cancel -instancename $instanceName." -WarningAction Continue
                 }
             }
         }
@@ -539,7 +542,9 @@ function Invoke-WPRSensor {
             }
         }
         catch {
-            Write-Warning "Could not write the WPR error log: $($_.Exception.Message)"
+            # Continue, not the caller's preference: an escalating warning here would skip the
+            # Write-Error below and hide the real error.
+            Write-Warning -Message "Could not write the WPR error log: $($_.Exception.Message)" -WarningAction Continue
         }
 
         Write-Error "An error occurred: $errorMessage"

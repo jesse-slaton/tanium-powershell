@@ -326,6 +326,27 @@ Describe 'InvokeWPRSession' {
         $global:WprFakeKillCalls | Should -Be 0
     }
 
+    It 'keeps the original error when the caller sets WarningPreference to Stop' {
+        # A warning that escalates inside finally would replace the real error, so the cleanup
+        # warnings pass -WarningAction Continue.
+        Mock Start-Sleep { }
+        Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
+        Mock Start-Process { New-FakeWprProcess -NotExited }
+        Mock Invoke-Wpr { 1 } -ParameterFilter { $ArgumentList -contains '-cancel' }
+        $savedPreference = $WarningPreference
+        $thrown = $null
+        try {
+            $WarningPreference = 'Stop'
+            try { InvokeWPRSession -WprProfile 'CPU' -OutputFile 'C:\ETLs\pc.etl' -Seconds 5 }
+            catch { $thrown = $_ }
+        }
+        finally {
+            $WarningPreference = $savedPreference
+        }
+        $thrown | Should -Not -BeNullOrEmpty
+        $thrown.Exception.Message | Should -BeExactly 'stopped'
+    }
+
     It 'closes the slow-start race: a failed first cancel is followed by a second once wpr -start exits 0' {
         Mock Start-Sleep { }
         Mock Wait-Process { throw 'stopped' } -RemoveParameterType InputObject
