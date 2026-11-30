@@ -1,0 +1,10 @@
+# Path exclusions for Tools/Test-TrackedCharacters.ps1 (issue #64).
+#
+# The character check rejects emoji and search-hostile characters in every tracked file. List a
+# path here only for a vendored or third-party file, or a test fixture that must hold such a
+# character on purpose. Never list a file of ours to silence a hit: fix the character instead.
+#
+# Globs match the repository-relative path with forward slashes. `*` and `?` stay inside one
+# path segment; `**` crosses segments.
+
+exclude = []
