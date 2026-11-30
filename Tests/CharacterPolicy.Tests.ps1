@@ -146,6 +146,12 @@ Describe 'Test-TrackedCharacters encoding policy' {
         $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
+    It 'reports 3D D8 00 DE 00 01 as unresolved when only one byte order is plausible' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'half.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE, 0x00, 0x01) })
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'half\.txt' -Because $r.Text
+    }
+
     It 'reports BOM-less UTF-16 LE U+1F600 (3D D8 00 DE) as an unresolved encoding' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'enc.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE) })
         $r.Code | Should -Be 2 -Because $r.Text
