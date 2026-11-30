@@ -73,6 +73,37 @@ and checks it with the PowerShell parser. It never runs the script, so the suite
 the machine it runs on. A stub whose script is missing or ambiguous fails with a message that
 names the script. The shared helpers are in `Tests/TestHelpers.psm1`.
 
+## Git hooks
+
+Optional hooks catch encoding, formatting and analyzer problems before CI does. Nothing is
+installed until you run, once per clone (needs PowerShell 7 and the pinned test dependencies
+from `Tests/Install-TestDependencies.ps1`):
+
+    pwsh -NoProfile -File Tools/Install-GitHooks.ps1
+
+The installer writes two small shims into the clone's hooks directory
+(`git rev-parse --git-common-dir`, so linked worktrees work). It never writes git
+configuration and never sets `core.hooksPath`. It refuses to overwrite a hook it did not
+write unless you pass `-Force` (the old hook is backed up). `-Uninstall` removes only its own
+shims. The logic lives in `Tools/Hooks/` and updates with the repository.
+
+- **pre-commit** checks the staged `.ps1`, `.psm1` and `.psd1` files: the encoding rule
+  (`Get-PowerShellEncodingProblem` in `Tests/TestHelpers.psm1`), formatting with
+  `Invoke-Formatter` (the layout rules from `PSScriptAnalyzerSettings.psd1` when that file
+  exists, otherwise the four layout rules: braces, whitespace, 4-space indentation) and
+  PSScriptAnalyzer at Error severity. It takes about a second on a small commit and does
+  nothing when no PowerShell file is staged. On a formatting failure run
+  `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files.
+- **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
+  (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
+  otherwise the Pester suite directly. It runs the full suite, so it takes longer.
+
+Some files still differ from the layout rules until the analyzer settings work (issue #44)
+reformats them, so touching one fails pre-commit until you run `-Fix`.
+
+To skip a hook once, use `git commit --no-verify` or `git push --no-verify`. That is a human's
+call: an automated agent must fix the failure instead.
+
 ## Getting Started
 
 See [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) for:
