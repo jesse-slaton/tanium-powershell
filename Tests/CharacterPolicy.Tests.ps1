@@ -146,6 +146,19 @@ Describe 'Test-TrackedCharacters encoding policy' {
         $r.Text | Should -Match 'byte order mark' -Because $r.Text
     }
 
+    It 'reports a UTF-16 byte order mark with an odd byte count as unresolved' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'odd.txt' = [byte[]]@(0xFF, 0xFE, 0x61, 0x00, 0x62) })
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'odd\.txt' -Because $r.Text
+        $r.Text | Should -Match 'odd number of bytes' -Because $r.Text
+    }
+
+    It 'reports a UTF-16 byte order mark with a malformed surrogate as unresolved' {
+        $r = Invoke-Checker (New-FixtureRepo @{ 'bad.txt' = [byte[]]@(0xFF, 0xFE, 0x3C, 0xD8, 0x41, 0x00) })
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'bad\.txt' -Because $r.Text
+    }
+
     It 'reports 3D D8 00 DE 00 01 as unresolved when only one byte order is plausible' {
         $r = Invoke-Checker (New-FixtureRepo @{ 'half.txt' = [byte[]]@(0x3D, 0xD8, 0x00, 0xDE, 0x00, 0x01) })
         $r.Code | Should -Be 2 -Because $r.Text
@@ -209,6 +222,10 @@ Describe 'Test-TrackedCharacters tracked names and a leading BOM' {
         $r = Invoke-Checker $repo
         $r.Code | Should -Be 1 -Because $r.Text
         $r.Text | Should -Match 'U\+00A0' -Because $r.Text
+        # The name is attacker-controlled, so the newline must be escaped rather than printed
+        # raw, or a crafted name could forge a line in the CI log.
+        $r.Text | Should -Match 'badU\+000Aname\.txt' -Because $r.Text
+        ($r.Text -split "`n" | Where-Object { $_ -match '^name\.txt:' }).Count | Should -Be 0 -Because $r.Text
     }
 }
 

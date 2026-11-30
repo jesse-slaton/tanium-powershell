@@ -197,11 +197,23 @@ function ConvertFrom-FileBytes {
     if ($n -eq 0) { return @{ Status = 'text'; Text = ''; Reason = $null } }
 
     $even = $n - ($n % 2)
+    # A byte order mark pins the decoding, but a truncated or malformed file behind it must be
+    # reported rather than silently decoded with replacement characters.
     if ($n -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) {
-        return @{ Status = 'text'; Text = [System.Text.Encoding]::Unicode.GetString($Bytes, 0, $even); Reason = $null }
+        if ($n % 2 -ne 0) { return @{ Status = 'unresolved'; Text = $null; Reason = 'starting with a UTF-16LE byte order mark but holding an odd number of bytes' } }
+        try {
+            $strictLe = New-Object System.Text.UnicodeEncoding($false, $false, $true)
+            return @{ Status = 'text'; Text = $strictLe.GetString($Bytes, 0, $even); Reason = $null }
+        }
+        catch { return @{ Status = 'unresolved'; Text = $null; Reason = 'starting with a UTF-16LE byte order mark but not decoding as UTF-16LE' } }
     }
     if ($n -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) {
-        return @{ Status = 'text'; Text = [System.Text.Encoding]::BigEndianUnicode.GetString($Bytes, 0, $even); Reason = $null }
+        if ($n % 2 -ne 0) { return @{ Status = 'unresolved'; Text = $null; Reason = 'starting with a UTF-16BE byte order mark but holding an odd number of bytes' } }
+        try {
+            $strictBe = New-Object System.Text.UnicodeEncoding($true, $false, $true)
+            return @{ Status = 'text'; Text = $strictBe.GetString($Bytes, 0, $even); Reason = $null }
+        }
+        catch { return @{ Status = 'unresolved'; Text = $null; Reason = 'starting with a UTF-16BE byte order mark but not decoding as UTF-16BE' } }
     }
 
     # Strict UTF-8: invalid bytes throw. GetString keeps an EF BB BF prefix as U+FEFF.
@@ -251,7 +263,12 @@ function Get-TrackedFile {
     $proc.WaitForExit()
     $errText = $errTask.Result
     if ($proc.ExitCode -ne 0) { throw "git ls-files failed with exit code $($proc.ExitCode) in '$RepoRoot': $($errText.Trim())" }
-    $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.ToArray())
+    # Paths are bytes on the wire, not guaranteed UTF-8. A replacement-fallback decode would
+    # rename the file to a path that does not exist and quietly skip it, so a stream that is not
+    # valid UTF-8 is a hard error instead.
+    $strictPath = New-Object System.Text.UTF8Encoding($false, $true)
+    try { $text = $strictPath.GetString($buffer.ToArray()) }
+    catch { throw "git ls-files returned a path that is not valid UTF-8; rename that tracked path or convert it to UTF-8 so the check can read it." }
     return @($text -split "`0" | Where-Object { $_ })
 }
 
@@ -419,7 +436,7 @@ function Invoke-CharacterCheck {
 
     $hits = New-Object 'System.Collections.Generic.List[object]'
     $skipped = New-Object 'System.Collections.Generic.List[string]'
-    $unresolved = New-Object 'System.Collections.Generic.List[string]'
+    $unresolved = New-Object 'System.Collections.Generic.List[object]'
     foreach ($relative in $files) {
         $normal = $relative -replace '\\', '/'
         $isExcluded = $false
@@ -432,7 +449,10 @@ function Invoke-CharacterCheck {
 
         $decoded = ConvertFrom-FileBytes -Bytes ([System.IO.File]::ReadAllBytes($full))
         if ($decoded.Status -eq 'binary') { $skipped.Add($normal); continue }
-        if ($decoded.Status -eq 'unresolved') { $unresolved.Add($normal); continue }
+        if ($decoded.Status -eq 'unresolved') {
+            $unresolved.Add([pscustomobject]@{ Path = $normal; Reason = $decoded.Reason })
+            continue
+        }
         $isMarkdown = $normal -match '(?i)\.(md|markdown)$'
         foreach ($h in (Find-DisallowedCharacter -Text $decoded.Text -Path $normal -IsMarkdown $isMarkdown)) { $hits.Add($h) }
     }
@@ -462,12 +482,27 @@ catch {
 
 if ($PassThru) { return $result }
 
-foreach ($path in $result.Skipped) { Write-Host "skipped (binary or not text): $path" }
-foreach ($h in $result.Hits) {
-    Write-Host ('{0}:{1}:{2} {3} {4}' -f $h.Path, $h.Line, $h.Column, $h.CodePoint, $h.Name)
+# Tracked names are attacker-controlled in a pull request, so a name holding a newline or an
+# escape character must not be able to forge a line in the CI log.
+function Format-PathForOutput {
+    param ([string]$Path)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $Path.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -lt 0x20 -or $code -eq 0x7F -or $code -eq 0x85 -or $code -eq 0x2028 -or $code -eq 0x2029) {
+            [void]$sb.Append(('U+{0:X4}' -f $code))
+        }
+        else { [void]$sb.Append($ch) }
+    }
+    return $sb.ToString()
 }
-foreach ($path in $result.Unresolved) {
-    Write-Host ('unresolved encoding: {0}: valid UTF-8 but holds a control character, so it is probably UTF-16 without a byte order mark; add a UTF-16 byte order mark or convert it to UTF-8' -f $path)
+
+foreach ($path in $result.Skipped) { Write-Host ('skipped (binary or not text): {0}' -f (Format-PathForOutput $path)) }
+foreach ($h in $result.Hits) {
+    Write-Host ('{0}:{1}:{2} {3} {4}' -f (Format-PathForOutput $h.Path), $h.Line, $h.Column, $h.CodePoint, $h.Name)
+}
+foreach ($item in $result.Unresolved) {
+    Write-Host ('unresolved encoding: {0}: {1}; add a UTF-16 byte order mark or convert it to UTF-8' -f (Format-PathForOutput $item.Path), $item.Reason)
 }
 if ($result.Hits.Count -gt 0) {
     Write-Host ''
