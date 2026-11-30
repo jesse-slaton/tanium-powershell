@@ -65,10 +65,18 @@ BeforeAll {
     function Get-ManifestProblem {
         param([Parameter(Mandatory)][string]$Path)
         try {
-            $null = Test-ModuleManifest -Path $Path -ErrorAction Stop -WarningAction SilentlyContinue
+            $manifest = Test-ModuleManifest -Path $Path -ErrorAction Stop -WarningAction SilentlyContinue
+            # Windows PowerShell 5.1 only warns about a missing RootModule, and that warning is
+            # suppressed above, so check the file explicitly instead of relying on the edition.
+            if ($manifest.RootModule) {
+                $rootPath = Join-Path (Split-Path -Parent $Path) $manifest.RootModule
+                if (-not (Test-Path -LiteralPath $rootPath)) {
+                    return "RootModule '$($manifest.RootModule)' does not exist beside the manifest"
+                }
+            }
         }
         catch {
-            $_.Exception.Message
+            return $_.Exception.Message
         }
     }
 }
