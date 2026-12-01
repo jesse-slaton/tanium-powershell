@@ -229,10 +229,21 @@ Describe 'Find-Smartctl' {
     BeforeEach {
         $script:savedPath = $env:Path
         $script:pathChecks = @()
+        $script:driveTypeCalls = @()
+        $script:driveTypes = @{}
         Mock Test-Path {
             $script:pathChecks += $LiteralPath
             if ($LiteralPath -like '*bad*') { throw 'Illegal characters in path' }
             $LiteralPath -like '*tools*'
+        }
+        Mock Join-Path {
+            # Join-Path on a drive-letter path throws on non-Windows hosts ('Cannot find drive'),
+            # so the join is mocked to keep the test hermetic; Find-Smartctl is Windows-only.
+            "$Path\$ChildPath"
+        }
+        Mock Get-LocalDriveType {
+            $script:driveTypeCalls += $Letter
+            if ($script:driveTypes.ContainsKey($Letter)) { $script:driveTypes[$Letter] } else { 'Fixed' }
         }
     }
 
@@ -241,21 +252,81 @@ Describe 'Find-Smartctl' {
     }
 
     It 'returns the full path of the first smartctl.exe on the PATH' {
-        $env:Path = 'first;tools'
-        Find-Smartctl | Should -Be (Join-Path -Path 'tools' -ChildPath 'smartctl.exe')
+        $env:Path = 'C:\first;C:\tools'
+        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
         @($script:pathChecks).Count | Should -Be 2
     }
 
     It 'returns nothing when no smartctl.exe is on the PATH' {
-        $env:Path = 'first;second'
+        $env:Path = 'C:\first;C:\second'
         Find-Smartctl | Should -BeNullOrEmpty
     }
 
     It 'skips empty and malformed PATH entries and finds the first real match' {
-        $env:Path = ';;bad;tools'
-        Find-Smartctl | Should -Be (Join-Path -Path 'tools' -ChildPath 'smartctl.exe')
+        $env:Path = ';;C:\bad;C:\tools'
+        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
         @($script:pathChecks -like '*bad*').Count | Should -Be 1
         @($script:pathChecks -like '*tools*').Count | Should -Be 1
+    }
+
+    It 'never touches a UNC entry' {
+        $env:Path = '\\server\share'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 0
+    }
+
+    It 'never touches a forward-slash UNC entry' {
+        $env:Path = '//server/share'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 0
+    }
+
+    It 'never touches a relative entry' {
+        $env:Path = 'relative'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 0
+    }
+
+    It 'never touches an unexpanded %VAR% entry' {
+        $env:Path = '%SystemRoot%\System32'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 0
+    }
+
+    It 'never touches an entry on a Network drive' {
+        $script:driveTypes['Z'] = 'Network'
+        $env:Path = 'Z:\tools'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 1
+    }
+
+    It 'never touches an entry on a CDRom or Removable drive' {
+        $script:driveTypes['E'] = 'CDRom'
+        $script:driveTypes['F'] = 'Removable'
+        $env:Path = 'E:\tools;F:\tools'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 2
+    }
+
+    It 'skips a remote entry and still finds smartctl.exe on a later fixed drive' {
+        $script:driveTypes['Z'] = 'Network'
+        $env:Path = 'Z:\tools;C:\tools'
+        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
+        @($script:pathChecks).Count | Should -Be 1
+        @($script:pathChecks -like '*tools*').Count | Should -Be 1
+    }
+
+    It 'looks up the drive type once per letter, not once per entry' {
+        $env:Path = 'C:\first;C:\tools'
+        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
+        @($script:driveTypeCalls).Count | Should -Be 1
+        @($script:driveTypeCalls) | Should -Be @('C')
     }
 }
 

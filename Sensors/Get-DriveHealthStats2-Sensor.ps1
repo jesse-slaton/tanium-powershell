@@ -84,8 +84,35 @@
     PATH scan (Find-Smartctl) rather than Get-Command, and its resolved full path is passed
     to Invoke-Smartctl, so smartctl is launched from exactly that file instead of a bare
     'smartctl' that CreateProcess re-resolves through PATH for every drive.
+
+    Residual risk (#162): a PATH entry on a fixed local drive can still be a directory junction
+    or symlink whose target is a share, which the drive-type check does not see because it reads
+    only the drive letter's type, not the directory's reparse data. Reading that reparse data is
+    out of scope here.
 #>
 Set-StrictMode -Version 3.0
+
+function Get-LocalDriveType {
+    <#
+    .SYNOPSIS
+        Returns the DriveType of a drive letter without reading the drive's contents.
+
+    .DESCRIPTION
+        Wraps System.IO.DriveInfo.DriveType, which the OS answers with the local GetDriveType
+        value for a drive letter and never opens the target (a mapped network drive is reported
+        as Network with no network round trip). Kept in its own function so tests can mock it
+        instead of constructing a real DriveInfo for a fake letter (#162). An invalid drive
+        letter throws, and the caller treats that as non-fixed.
+    #>
+    [CmdletBinding()]
+    [OutputType([System.IO.DriveType])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Letter
+    )
+
+    (New-Object System.IO.DriveInfo $Letter).DriveType
+}
 
 function Find-Smartctl {
     <#
@@ -99,13 +126,40 @@ function Find-Smartctl {
         milliseconds instead. This walks $env:Path, skips empty entries, and returns the full
         path of the first smartctl.exe found. A malformed PATH entry (illegal characters) is
         skipped rather than thrown.
+
+        A sensor must never reach a remote file system (#162): if every endpoint Test-Path's a
+        share at once the file server is flooded and the sensor hangs. So each PATH entry is
+        decided local before it is joined or tested, using only string and drive-type checks
+        that never touch the entry. UNC entries, relative entries, unexpanded %VAR% entries and
+        entries on a drive that is not fixed and local are all skipped without touching them.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param()
 
+    # Skip every entry that could be remote or is not a rooted local drive before it is joined
+    # or tested, so Test-Path never touches a share (#162). The drive-type result is cached per
+    # letter so Get-LocalDriveType runs once per drive.
+    $driveType = @{}
     foreach ($dir in @($env:Path -split ';')) {
         if (-not $dir) { continue }
+        # UNC (including \\?\UNC\...) and forward-slash UNC never touch a share (#162).
+        if ($dir -match '^\\\\|^//') { continue }
+        # Only a rooted drive-letter entry is local; this skips relative entries, %VAR% entries
+        # and anything else before it is ever joined or tested.
+        if ($dir -notmatch '^[A-Za-z]:\\') { continue }
+        $letter = $dir.Substring(0, 1)
+        if (-not $driveType.ContainsKey($letter)) {
+            try {
+                # R-06: Get-LocalDriveType is a local GetDriveType read that never opens the
+                # target; an invalid drive letter throws, and the entry is then skipped.
+                $driveType[$letter] = Get-LocalDriveType -Letter $letter
+            }
+            catch {
+                $driveType[$letter] = $null
+            }
+        }
+        if ($driveType[$letter] -ne 'Fixed') { continue }
         try {
             # Join-Path/Test-Path on a malformed PATH entry (illegal characters) throw on
             # Windows; Ignore suppresses the non-terminating error a drive-style entry raises
