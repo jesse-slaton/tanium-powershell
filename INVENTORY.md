@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (194 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (195 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 172 |
+| keep | 173 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 194 |
+| total | 195 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -217,6 +217,7 @@ self-contained, inlined wrapper per PR.
 | `Packages/Templates/RateLimiting-Helpers.ps1` | copy-paste rate-limiting helper functions for platform packages | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Sensors/General/Generate-RenamePlan-Sensor.ps1` | generates RENAME_PLAN.csv renaming proposals from INVENTORY.csv | sensor | yes | missing PARAMETER, EXAMPLE, NOTES | #Requires 5.1; one-time tooling; none else | retire |
 | `Sensors/Get-ComputerInfo.ps1` | reports the computer model (Lenovo-aware) | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject; references undefined $system (should be $ComputerSystem); Write-Host | fix |
+| `Sensors/Get-DriveHealthStats2-Sensor.ps1` | reports selected SMART attribute values (5, 187, 188, 197, 198) for each fixed drive from smartctl, one pipe-delimited line of eight values per drive; a handled error row exits 0 (R-21); Windows-only | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-NETFrameworkCryptoSettings-Sensor.ps1` | reports the .NET Framework SystemDefaultTlsVersions and SchUseStrongCrypto registry settings from the 64-bit registry view, one pipe-delimited line of eight True/False values | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeAddIns-Sensor.ps1` | lists Office add-ins from the registry, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeCOMAddins-Sensor.ps1` | lists Office COM add-ins from the Click-to-Run platform hive, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
