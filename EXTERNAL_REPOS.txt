@@ -1,7 +1,8 @@
 # External dependencies
 
-Only things a tracked script loads. Built from Import-Module, Install-Module hints and #Requires
-in the tree, not from the old fork-and-star list. Verified 2026-11-30.
+Only things a tracked script loads at runtime, plus the tools the workflows and the local gate
+invoke. Built from Import-Module, Install-Module hints and #Requires in the tree and from the
+workflow and gate configuration, not from the old fork-and-star list. Verified 2026-11-30.
 Every row cites a file that uses it; nothing is listed on trust.
 
 ## PowerShell modules (PowerShell Gallery)
@@ -28,7 +29,9 @@ None. No tracked script clones or loads another repository.
 
 ## Removed
 
-- Windows-Secure-Host-Baseline: archived upstream, referenced by nothing that runs.
+- Windows-Secure-Host-Baseline: archived upstream, loaded or cloned by no tracked script. Two
+  one-time packages still print its name into generated text; they are flagged for the M4 inventory
+  in INVENTORY-FOLLOWUPS.md and are not dependencies.
 - Port_Authority, ActiveDirectory, GroupPolicy, LidarrPS, AWSPowerShell, PSWindowsUpdate: not used by any tracked script.
 - Pointer to EXTERNAL_DEPENDENCIES.md: the file does not exist.
 
