@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (194 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (193 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -35,7 +35,7 @@ function files stay as this repository's own code or are retired with it is #29'
 |---|---|
 | keep | 173 |
 | fix | 3 |
-| retire | 17 |
+| retire | 16 |
 | move | 1 |
 | total | 193 |
 

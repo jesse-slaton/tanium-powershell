@@ -112,7 +112,7 @@ lands.
 
 [mode: direct] [model: sonnet] [effort: high]
 
-**Title:** Fix the four scripts flagged in the inventory, part 1 of 1
+**Title:** Fix the three scripts flagged in the inventory, part 1 of 1
 
 **Scope:**
 
