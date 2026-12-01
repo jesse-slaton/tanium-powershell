@@ -17,7 +17,7 @@ fix, retire, or move to powershell-utilities. Tracking issue: #50.
 3. Comment-based help was graded per STANDARDS R-07 (and R-29): `Complete` means the file has
    `.SYNOPSIS`, `.DESCRIPTION`, a `.PARAMETER` for every parameter, at least one `.EXAMPLE` (two for
    admin/API scripts), and `.NOTES`. Otherwise the `Help` column lists the missing sections. `.psm1`
-   module files and `Archive/` content are `n/a`.
+   module files are `n/a`.
 
 The Tanium Client Deploy/Patch function files under `Admin/Office/`, `Admin/FileSystem/`,
 `Admin/Deploy/`, `Admin/System/`, `Packages/Office/`, `Packages/Registry/`, and a few files under
@@ -34,9 +34,9 @@ manifest but have no file in this repository, so the module as committed is inco
 |---|---|
 | keep | 174 |
 | fix | 4 |
-| retire | 17 |
+| retire | 16 |
 | move | 1 |
-| total | 196 |
+| total | 195 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -126,7 +126,6 @@ self-contained, inlined wrapper per PR.
 | `Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1` | fetches Windows updates from MS Update Catalog and generates Tanium Deploy packages | admin/API script | no | Complete | none found | keep |
 | `Admin/Software/WinGetPackage/Get-WinGetPackage.ps1` | fetches WinGet package info and generates Tanium Deploy packages | admin/API script | no | missing PARAMETER | none found | keep |
 | `Admin/System/Invoke-TaniumClientPatchPostUpgradePatchDeployment-Package.ps1` | removes action lock, starts Patch, forces a scan and creates a deployment | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
-| `Archive/Deploy-Packages/Invoke-Win10Upgrade/Invoke-Win10Upgrade-Package.ps1` | Tanium Deploy wrapper running a Windows 10 in-place upgrade (Part 3) | archive (deploy package) | yes | n/a | 5.1-only Get-WmiObject; already in Archive/ (legacy Win10 IPU); signed | retire |
 | `Modules/TaniumClient.psm1` | dot-sources all .ps1 under Modules/ recursively (leftover module loader) | module | no | n/a | none found | keep |
 | `Modules/TaniumDeployPackage/Classes/PackageMetadata.Class.ps1` | PackageMetadata PowerShell class for Tanium Deploy package metadata | module | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Private/Get-ArchitectureFromString.ps1` | parses an architecture string (x64/x86/ARM64) | module | no | missing DESCRIPTION, EXAMPLE, NOTES | none found | keep |
@@ -241,4 +240,4 @@ self-contained, inlined wrapper per PR.
 | `Tools/Install-GitHooks.ps1` | installs, or with -Uninstall removes, the pre-commit and pre-push shims in this clone's hooks directory; opt-in | repository tooling | no | missing NOTES | PowerShell 7 only (the shims call pwsh) | keep |
 | `Tools/Invoke-PesterGate.ps1` | runs the repository Pester suite the way the local gate does | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (the gate runs pwsh) | keep |
 | `Tools/Test-TrackedCharacters.ps1` | rejects emoji and search-hostile characters in tracked files, honoring the .emoji-allow.toml exclusions | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
-| `Tools/Test-TrackedIdentifiers.ps1` | fails on any host, email domain, UNC path, workstation path or IPv4 address in a tracked file that is not on the public-vendor allowlist | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
+| `Tools/Test-TrackedIdentifiers.ps1` | fails on any host, email domain, UNC path, workstation path or IPv4 address in a tracked file that is not on the public-vendor allowlist (reports path:line:col and category, never the text) | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |

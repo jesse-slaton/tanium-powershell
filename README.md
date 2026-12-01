@@ -31,6 +31,14 @@ tanium-powershell/
   Templates/     # Script templates
 ```
 
+### Retiring scripts
+
+A retired script leaves `main`: remove it with `git rm`, along with its docs page and test.
+There is no `Archive/` folder. [ARCHIVED.md](./ARCHIVED.md) is the record, with one row per
+retired script (its former path, the last commit that contained it, and what replaces it or why
+it retired). Restore one with `git restore --source=<commit> -- <path>`, which recreates the parent
+directories.
+
 
 ## Prerequisites
 

@@ -182,9 +182,36 @@ Describe 'Test-TrackedIdentifiers allowlist policy' {
     }
 
     It 'names the entry number when a category-prefixed path is rejected' {
-        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "ok`n" } -Allow ($script:Narrow + 'paths = [ "Tests/**", "url-host:Tests/**" ]'))
+        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "ok`n" } -Allow ($script:Narrow + 'paths = [ "a.txt", "url-host:Tests/**" ]'))
         $r.Code | Should -Be 2 -Because $r.Text
         $r.Text | Should -Match 'paths entry #2 ' -Because $r.Text
+    }
+
+    It 'rejects <Name> as a paths entry, naming the entry and what is allowed' -ForEach @(
+        @{ Name = 'a whole top-level directory glob'; Glob = 'Packages/**' }
+        @{ Name = 'a top-level directory wildcard glob'; Glob = 'Packages/*' }
+        @{ Name = 'a glob outside the fixture and vendor areas'; Glob = 'Tests/Unit/**' }
+        @{ Name = 'a glob under an area the tree does not have'; Glob = 'vendor/**' }
+        @{ Name = 'a recursive wildcard glob inside a directory'; Glob = 'Packages/**/*.ps1' }
+        @{ Name = 'an exact path that is not tracked'; Glob = 'Tests/Fixtures/missing.txt' }
+    ) {
+        $files = @{ 'a.txt' = "ok`n"; 'Packages/p.ps1' = "ok`n"; 'Tests/Unit/u.ps1' = "ok`n"; 'Tests/Fixtures/f.txt' = "ok`n" }
+        $r = Invoke-Scan (New-FixtureRepo $files -Allow ($script:Narrow + "paths = [ `"a.txt`", `"$Glob`" ]"))
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'paths entry #2 ' -Because $r.Text
+        $r.Text | Should -Match 'exact tracked file' -Because 'the message says what is allowed'
+    }
+
+    It 'accepts an exact tracked file and a narrow fixture glob' {
+        $files = @{ 'a.txt' = "ok`n"; 'Tests/Fixtures/sub/f.txt' = "ok`n" }
+        $r = Invoke-Scan (New-FixtureRepo $files -Allow ($script:Narrow + 'paths = [ "a.txt", "Tests/Fixtures/sub/**" ]'))
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
+
+    It 'accepts a glob under a vendored directory only when the tree has one' {
+        $files = @{ 'a.txt' = "ok`n"; 'vendor/lib/x.txt' = "ok`n" }
+        $r = Invoke-Scan (New-FixtureRepo $files -Allow ($script:Narrow + 'paths = [ "vendor/lib/**" ]'))
+        $r.Code | Should -Be 0 -Because $r.Text
     }
 
     It 'accepts a missing allowlist file as an empty allowlist' {
@@ -244,6 +271,37 @@ Describe 'Test-TrackedIdentifiers private list' {
         $r = Invoke-Scan $repo -PrivateList $list
         $r.Code | Should -Be 1 -Because $r.Text
         $r.Text | Should -Match 'a\.txt:1:5 private-list'
+    }
+
+    It 'does not print a private value held in the path of a file with an unresolved encoding' {
+        # A valid UTF-8 body holding a control character is the unresolved signature.
+        $bytes = [byte[]](0x61, 0x01, 0x62, 0x0A)
+        $repo = New-FixtureRepo @{ 'fixture-word-dir/bad.txt' = $bytes; 'plain-bad.txt' = $bytes; 'a.txt' = "ok`n" }
+        $list = Join-Path $TestDrive 'outside-list4.txt'
+        [System.IO.File]::WriteAllBytes($list, (ConvertTo-Utf8 "fixture-word`n"))
+        $r = Invoke-Scan $repo -PrivateList $list
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Not -Match 'fixture-word' -Because 'a private value in a path is never printed'
+        $r.Text | Should -Match 'unresolved encoding: \(tracked path #\d+\):' -Because $r.Text
+        $r.Text | Should -Match 'unresolved encoding: plain-bad\.txt:' -Because 'a path with no private value is still printed'
+    }
+
+    It 'does not print a private value held in the path of a file that has an ordinary finding' {
+        # The path matches the private list and the contents hold a host outside the allowlist.
+        $repo = New-FixtureRepo @{ 'fixture-word-dir/hit.ps1' = "see http://alpha.example.org/x`n" }
+        $list = Join-Path $TestDrive 'outside-list5.txt'
+        [System.IO.File]::WriteAllBytes($list, (ConvertTo-Utf8 "fixture-word`n"))
+        $r = Invoke-Scan $repo -PrivateList $list
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Not -Match 'fixture-word' -Because 'a private value in a path is never printed'
+        $r.Text | Should -Match '\(tracked path #\d+\):1:\d+ url-host' -Because $r.Text
+    }
+
+    It 'prints the path of an unresolved file when no private list is active' {
+        $repo = New-FixtureRepo @{ 'fixture-word-dir/bad.txt' = ([byte[]](0x61, 0x01, 0x62, 0x0A)) }
+        $r = Invoke-Scan $repo
+        $r.Code | Should -Be 2 -Because $r.Text
+        $r.Text | Should -Match 'unresolved encoding: fixture-word-dir/bad\.txt:'
     }
 
     It 'passes clean when the list has no hit' {

@@ -58,8 +58,10 @@
              the file is rejected (exit 2). Fix the source instead of exempting a value.
       ips    documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) or a public
              resolver listed in this script ($script:PublicResolver). Same rule: no other address.
-      paths  plain repository-relative globs; a matching file skips the shape checks (for vendored
-             files or test fixtures only; `*` and `?` stay in one segment, `**` crosses segments).
+      paths  an exact tracked file path, or a glob inside Tests/Fixtures/, vendor/ or third_party/
+             when that directory holds tracked files; a matching file skips the shape checks
+             (`*` and `?` stay in one segment, `**` crosses segments). Any broader glob, or an
+             exact path that is not tracked, is rejected (exit 2).
              A "category:" prefixed entry is rejected (exit 2), and the private list is never
              skipped, so this file cannot name or switch off any check.
 
@@ -180,11 +182,32 @@ function ConvertFrom-IdentifierAllowToml {
     return $result
 }
 
+function Get-AllowPathScopeProblem {
+    # Returns why a paths entry is too broad, or $null. Allowed: an exact tracked file path, or a
+    # glob whose literal directory prefix lies inside a fixture or vendor area that holds at
+    # least one tracked file. Everything else (a source tree, a top-level directory) is refused.
+    param ([string]$Glob, [string[]]$TrackedFile)
+
+    $tracked = @($TrackedFile | ForEach-Object { $_ -replace '\\', '/' })
+    $what = 'is not allowed: a paths entry must be an exact tracked file path, or a glob inside a fixture or vendor directory that holds tracked files (Tests/Fixtures/, vendor/, third_party/)'
+    if ($Glob -notmatch '[*?]') {
+        if ($tracked -ccontains $Glob) { return $null }
+        return $what + '; this entry is not a tracked file'
+    }
+    foreach ($area in @('Tests/Fixtures/', 'vendor/', 'third_party/')) {
+        if (-not $Glob.StartsWith($area, [System.StringComparison]::Ordinal)) { continue }
+        $held = @($tracked | Where-Object { $_.StartsWith($area, [System.StringComparison]::Ordinal) }).Count -gt 0
+        if ($held) { return $null }
+        return $what + ("; this tree has no tracked file under {0}" -f $area)
+    }
+    return $what + '; this glob is outside those areas'
+}
+
 function Get-IdentifierAllowance {
     # Validates the allowlist and returns the active sets. A literal organization value cannot be
     # listed: hosts must be reserved or a known public vendor, ips must be a documentation range
     # or a known public resolver, paths must be plain globs.
-    param ([string]$AllowPath)
+    param ([string]$AllowPath, [string[]]$TrackedFile = @())
 
     $raw = @{ hosts = @(); ips = @(); paths = @() }
     if ($AllowPath -and (Test-Path -LiteralPath $AllowPath -PathType Leaf)) {
@@ -229,6 +252,10 @@ function Get-IdentifierAllowance {
         }
         $problem = Get-AllowGlobProblem -Glob $p
         if ($problem) { throw "$AllowPath paths entry #$n glob $problem" }
+        # A broad glob would skip every shape check for a whole source tree. Only an exact
+        # tracked file, or a glob inside a fixture or vendor directory the tree really has.
+        $scope = Get-AllowPathScopeProblem -Glob $p -TrackedFile $TrackedFile
+        if ($scope) { throw "$AllowPath paths entry #$n $scope" }
         $skips.Add([pscustomobject]@{ Regex = (ConvertTo-GlobRegex -Glob $p) })
     }
 
@@ -393,12 +420,11 @@ function Find-PrivateListFinding {
 function Invoke-IdentifierCheck {
     param ([string]$RepoRoot, [string]$AllowPath, [string]$PrivatePath)
 
-    $allowance = Get-IdentifierAllowance -AllowPath $AllowPath
-    $matcher = $null
-    if ($PrivatePath) { $matcher = Read-PrivateList -Path $PrivatePath -RepoRoot $RepoRoot }
-
     $files = @(Get-TrackedFile -RepoRoot $RepoRoot)
     if ($files.Count -eq 0) { throw "git ls-files returned no files in '$RepoRoot', so there is nothing to check." }
+    $allowance = Get-IdentifierAllowance -AllowPath $AllowPath -TrackedFile $files
+    $matcher = $null
+    if ($PrivatePath) { $matcher = Read-PrivateList -Path $PrivatePath -RepoRoot $RepoRoot }
 
     $hits = New-Object 'System.Collections.Generic.List[object]'
     $unresolved = New-Object 'System.Collections.Generic.List[object]'
@@ -409,27 +435,35 @@ function Invoke-IdentifierCheck {
         $excluded = @($allowance.Skips | Where-Object { $normal -cmatch $_.Regex }).Count -gt 0
         $skipCheck = if ($excluded) { @($script:CheckName | Where-Object { $_ -ne 'private-list' }) } else { @() }
 
+        $pathIsPrivate = $false
         if ($null -ne $matcher) {
             foreach ($f in (Find-PrivateListFinding -Text $normal -Matcher $matcher)) {
+                $pathIsPrivate = $true
                 # The name itself would echo the value, so report its position in git ls-files.
                 $hits.Add([pscustomobject]@{ Path = ('(tracked path #{0})' -f ([array]::IndexOf($files, $relative) + 1)); Line = 0; Column = $f.Col; Category = 'private-list' })
             }
         }
+
+        # One display name for every diagnostic about this file: when the path itself matches the
+        # private list, no branch may print it, whatever kind of finding produced the line.
+        $displayPath = if ($pathIsPrivate) { '(tracked path #{0})' -f ([array]::IndexOf($files, $relative) + 1) } else { $normal }
 
         $full = [System.IO.Path]::Combine($RepoRoot, $relative)
         if (-not [System.IO.File]::Exists($full)) { continue }
         $decoded = ConvertFrom-FileBytes -Bytes ([System.IO.File]::ReadAllBytes($full))
         if ($decoded.Status -eq 'binary') { $skipped++; continue }
         if ($decoded.Status -eq 'unresolved') {
-            $unresolved.Add([pscustomobject]@{ Path = $normal; Reason = $decoded.Reason })
+            # A path that matches the private list is shown by its position in git ls-files, never
+            # by name: the diagnostic must not disclose the value the list protects.
+            $unresolved.Add([pscustomobject]@{ Path = $displayPath; Reason = $decoded.Reason })
             continue
         }
         foreach ($f in (Find-IdentifierFinding -Text $decoded.Text -Allowance $allowance -SkipCheck $skipCheck)) {
-            $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = $f.Cat })
+            $hits.Add([pscustomobject]@{ Path = $displayPath; Line = $f.Line; Column = $f.Col; Category = $f.Cat })
         }
         if ($null -ne $matcher) {
             foreach ($f in (Find-PrivateListFinding -Text $decoded.Text -Matcher $matcher)) {
-                $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = 'private-list' })
+                $hits.Add([pscustomobject]@{ Path = $displayPath; Line = $f.Line; Column = $f.Col; Category = 'private-list' })
             }
         }
     }
