@@ -4,26 +4,27 @@
 PowerShell sensors (read-only data collection) and packages (state-changing deployments) for Tanium endpoint management platform. Scripts run on production endpoints at scale.
 
 ## Current State
-- **Status**: Initial import complete, refactoring in progress
-- **Active branch**: `refactoring` for ongoing improvements
+- **Status**: Past the initial import; M2 (CI, linting and git hooks) is closed, M1 (repo hygiene and test foundation) is in progress
+- **Active branch**: `main`; each change is a short-lived branch and a pull request against it
 - **Created**: 2025-10-14 from monolithic script collection reorganization
 
 ## Repository Structure
 ```
 tanium-powershell/
-  Sensors/       # Read-only data collection scripts (run frequently on endpoints)
-  Packages/      # State-changing deployment scripts
-  Shared/        # Dual-use scripts
-  Modules/       # PowerShell modules
-  Tests/         # Pester tests
-  docs/          # Documentation
-  Templates/     # Script templates
+  Admin/           # Administrative scripts, grouped by topic
+  Sensors/         # Read-only data collection scripts (run frequently on endpoints)
+  Packages/        # State-changing deployment packages, with Templates/
+  Deploy-Packages/ # Guides for building Tanium Deploy packages
+  Modules/         # PowerShell modules
+  Tests/           # Pester tests
+  Tools/           # Git hooks, scanners and repository scripts
+  docs/            # Documentation
 ```
 
 ## Key Standards & Documentation
 - **DOCUMENTATION_STANDARDS.md**: Required patterns for all scripts
-- **DEV_ENVIRONMENT.md**: Development environment setup
-- **docs/TANIUM_NAMING_CONVENTION.md**: Naming conventions
+- **README.md**: Prerequisites, tests, git hooks and contribution rules
+- **ARCHIVED.md**: Retired scripts, and how to restore one
 
 ## Owner Requirements
 The repository owner requires assistance with:
@@ -81,12 +82,10 @@ The repository owner requires assistance with:
 ## Related Repository
 - **powershell-utilities**: Separate repo with its own context (see `.claude/context.md` there)
 
-## Current Work (As of 2025-10-15)
-- **Issue 12**: Rate limiting standardization - implementation complete, needs commit
-  - Helper functions created
-  - Enumeration sensor created
-  - Cleanup package created
-  - Documentation updated in DOCUMENTATION_STANDARDS.md
+## Where the Work Is
+Each milestone has an epic listing its sub-issues, and the roadmap is #5. M1 repo hygiene and test
+foundation is #20; what remains there is the fate of the generated `docs/` pages (#23), the
+provenance audit of vendored code (#29) and the dependency list (#30).
 
 ---
-Last Updated: 2025-10-15
+Last Updated: 2026-12-01
