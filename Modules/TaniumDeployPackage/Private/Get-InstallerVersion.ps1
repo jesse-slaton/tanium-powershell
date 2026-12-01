@@ -91,10 +91,16 @@ function Get-InstallerVersion {
             try {
                 Write-Verbose "Using MSI module to query version: $InstallerPath"
                 Import-Module MSI -ErrorAction Stop
-                $msiInfo = Get-MSIFileInformation -Path $InstallerPath -ErrorAction Stop
-                if ($msiInfo.ProductVersion) {
-                    Write-Verbose "Extracted version from MSI: $($msiInfo.ProductVersion)"
-                    return $msiInfo.ProductVersion
+                # Get-MSIProperty reads the package's Property table and returns one record per
+                # property (columns Property and Value); ProductVersion is the Value of the
+                # record whose Property is 'ProductVersion'. (Get-MSIProductInfo describes
+                # registered, installed products, not a file on disk.)
+                $record = Get-MSIProperty -LiteralPath $InstallerPath -Property ProductVersion -ErrorAction Stop |
+                    Where-Object { $_.Property -eq 'ProductVersion' } |
+                    Select-Object -First 1
+                if ($record -and $record.Value) {
+                    Write-Verbose "Extracted version from MSI: $($record.Value)"
+                    return [string]$record.Value
                 }
             } catch {
                 Write-Warning "Failed to extract version from MSI using MSI module: $_"
