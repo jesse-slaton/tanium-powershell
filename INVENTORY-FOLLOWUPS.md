@@ -105,7 +105,7 @@ test stub, and records the removal in `ARCHIVED.md`.
 
 ## Fix parts (inventory)
 
-The four scripts whose Decision is `fix`. Behavior tests for these files belong to #62 after each fix
+The three scripts whose Decision is `fix`. Behavior tests for these files belong to #62 after each fix
 lands.
 
 ### Fix part 1 of 1
@@ -117,7 +117,6 @@ lands.
 **Scope:**
 
 - `Admin/Office/Get-TaniumClientPatchListApplicability-Package.ps1`
-- `Packages/Office/TaniumClient.psd1-Package.ps1`
 - `Packages/System/DisableSMBv3Compression.ps1`
 - `Sensors/Get-ComputerInfo.ps1`
 
@@ -128,12 +127,6 @@ lands.
   (enables) so the two stay consistent.
 - `Sensors/Get-ComputerInfo.ps1`: replace the undefined `$system` with `$ComputerSystem` so the sensor
   emits the model string instead of empty output.
-- `Packages/Office/TaniumClient.psd1-Package.ps1`: make the manifest loadable (fix `ModuleToProcess` /
-  `RootModule` and the module path, or document and implement the packaging step that colocates
-  `Modules/TaniumClient.psm1` with the manifest); also add the exported helpers that have no file
-  (`Get-PowerShellType`, `Get-Bitness`, `Test-Command`, `Read-XmlFile`, `Test-XmlFile`, `New-Download`,
-  and the Patch process getters) or trim `FunctionsToExport`. Any helper file added is also listed in
-  `FunctionsToExport`, and any export with no file is removed, so the public API matches the files.
 - `Admin/Office/Get-TaniumClientPatchListApplicability-Package.ps1`: finish the applicability evaluation
   so it emits a result, removing the placeholder logic.
 
@@ -937,7 +930,6 @@ script is handled by the move part and gets its tests in the destination reposit
 - `Packages/Office/Set-TaniumClientSettingCli-Package.ps1`
 - `Packages/Office/Set-TaniumClientVdiSetting-Package.ps1`
 - `Packages/Office/Start-TaniumClient-Package.ps1`
-- `Packages/Office/TaniumClient.psd1-Package.ps1`
 - `Packages/Office/Test-Office64bit-Package.ps1`
 - `Packages/Office/Test-TaniumClientDirectoryAccess-Package.ps1`
 
