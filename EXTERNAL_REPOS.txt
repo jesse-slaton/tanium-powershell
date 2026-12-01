@@ -1,33 +1,42 @@
-# External Repositories - Manual Action Required
+# External dependencies
 
-This file lists external repositories that need to be forked/starred on GitHub.
+Only things a tracked script loads. Built from Import-Module, Install-Module hints and #Requires
+in the tree, not from the old fork-and-star list. Verified 2026-11-30.
+Every row cites a file that uses it; nothing is listed on trust.
 
-Generated: 2025-10-14 16:43:25
+## PowerShell modules (PowerShell Gallery)
 
-## Action Items
+| Name | Source | Why it is needed | Pinned version | Used by |
+|---|---|---|---|---|
+| PSSQLite | PSGallery | Invoke-SqliteQuery for the Tanium Client Deploy databases; scripts warn and skip when absent | 1.1.0 (latest, 2020-05-18) | the 15 scripts that call Invoke-SqliteQuery (find them with: git grep -l Invoke-SqliteQuery) |
+| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs | 2.1.0, revision 2 (the Gallery lists four parts) | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
+| MSI | PSGallery | MSI product version read; optional, warns when absent | 3.3.4-g8054ce9b13 (unmaintained since 2020) | Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1 |
 
-1. Fork the following repositories to your GitHub account
-2. Star the original repositories for updates
-3. Document any local modifications in your forks
+## Development and CI only
 
-## Repositories
+| Name | Source | Pinned version | Used by |
+|---|---|---|---|
+| Pester | PSGallery | 5.6.1 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| PSScriptAnalyzer | PSGallery | 1.23.0 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| gitleaks | GitHub release | 8.30.1 | .github/workflows/gitleaks.yml |
+| actionlint | GitHub release | unpinned | .gates.toml |
 
-### Port_Authority
-- Original: (Check EXTERNAL_DEPENDENCIES.md for URL)
-- Status: [ ] Forked [ ] Starred
+## External repositories
 
-### Windows-Secure-Host-Baseline
-- Original: https://github.com/nsacyber/Windows-Secure-Host-Baseline
-- Status: [ ] Forked [ ] Starred
+None. No tracked script clones or loads another repository.
 
-## Required PowerShell Modules
+## Removed
 
-See EXTERNAL_DEPENDENCIES.md for full list of required modules:
-- ActiveDirectory
-- LidarrPS
-- AWSPowerShell
-- TaniumClient
-- GroupPolicy
-- PSWindowsUpdate
+- Windows-Secure-Host-Baseline: archived upstream, referenced by nothing that runs.
+- Port_Authority, ActiveDirectory, GroupPolicy, LidarrPS, AWSPowerShell, PSWindowsUpdate: not used by any tracked script.
+- Pointer to EXTERNAL_DEPENDENCIES.md: the file does not exist.
 
-Install with: Install-Module <ModuleName> -Scope CurrentUser
+## Not dependencies
+
+No baseline scan tool (STIG or CIS) is a dependency: no tracked script uses one. If one is ever wanted
+(see issue #30), the pick is HardeningKitty (https://github.com/scipag/HardeningKitty, MIT, runs on
+Windows PowerShell 5.1 and PowerShell 7, read-only Invoke-HardeningKitty -Mode Audit, needs no DSC or
+WinRM). Its limits: the DISA STIG lists are old (Windows 10 and Server 2019 STIG v2r1; none for Server
+2022/2025 or Windows 11), so it fits CIS and Microsoft baseline auditing, not current DISA STIG auditing.
+Alternatives: Tanium Comply first, if the tenant is licensed (no third-party code); PowerSTIG only for
+DISA-exact needs and only if Windows PowerShell 5.1 and classic DSC 1.1 are acceptable.

@@ -48,16 +48,15 @@ directories.
 # Install required modules
 Install-Module PSScriptAnalyzer, Pester -Scope CurrentUser -Force
 
-# For specific scripts, you may also need:
-# Install-Module ActiveDirectory, LidarrPS, AWSPowerShell -Scope CurrentUser
+# For specific scripts, you may also need (see EXTERNAL_REPOS.txt):
+# Install-Module PSSQLite, MSCatalogLTS, MSI -Scope CurrentUser
 ```
 
-### External Repositories
+### External dependencies
 
-Some scripts depend on external repositories. See `EXTERNAL_REPOS.txt` for:
-- Repositories to fork/star
-- Installation instructions
-- Local path requirements
+No script depends on another repository. See `EXTERNAL_REPOS.txt` for the PowerShell Gallery modules
+that scripts load (PSSQLite, MSCatalogLTS, MSI), the dev and CI tools, and why no baseline scan tool
+is a dependency.
 
 ## Running the tests
 
@@ -148,7 +147,7 @@ See [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) for:
 
 - [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) - Development environment setup
 - [docs/MODULE_OPPORTUNITIES.md](./docs/MODULE_OPPORTUNITIES.md) - Module consolidation plans
-- [docs/EXTERNAL_DEPENDENCIES.md](./docs/EXTERNAL_DEPENDENCIES.md) - External dependencies
+- [EXTERNAL_REPOS.txt](./EXTERNAL_REPOS.txt) - External dependencies
 
 ## Next Steps
 

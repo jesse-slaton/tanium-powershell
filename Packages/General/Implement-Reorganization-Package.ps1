@@ -1,6 +1,7 @@
 # NOTE: requires these external repos, in the directory you pass via -ExternalReposPath (see EXTERNAL_REPOS.txt):
 #   Windows-Secure-Host-Baseline, LidarrPS
 # NOTE: requires the external repo Port_Authority (original repo: https://github.com/ACK-J/Port_Authority.git)
+# NOTE (M4 inventory, #30): one-time reorganization tooling; its text names the archived Windows-Secure-Host-Baseline repo; retired by the archive part of INVENTORY-FOLLOWUPS.md, do not extend.
 
 #Requires -Version 5.1
 <#
