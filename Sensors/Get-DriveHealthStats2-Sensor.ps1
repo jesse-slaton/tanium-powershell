@@ -249,7 +249,7 @@ function Get-DriveHealth {
     }
 
     if ($Source -eq 'Wmi') {
-        $smartData = @(Get-CimInstance -Namespace 'root\WMI' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)
+        $smartData = @(Get-CimInstance -Namespace 'root\WMI' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop -OperationTimeoutSec 2)
         # MSFT_Disk.BusType is a raw UInt16 (the Storage module's Get-Disk maps it to an enum
         # name): ATA=3, USB=7, RAID=8, SAS=10, SATA=11, NVMe=17.
         $busTypes = 3, 7, 8, 10, 11, 17

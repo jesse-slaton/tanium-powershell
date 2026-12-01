@@ -108,6 +108,13 @@ Describe 'Get-DriveHealth -Source Wmi' {
             $ClassName -eq 'MSFT_Disk' -and $Namespace -eq 'root/Microsoft/Windows/Storage' -and $OperationTimeoutSec -eq 2
         }
     }
+
+    It 'bounds the Wmi-branch FailurePredictData query with a 2-second operation timeout' {
+        $null = @(Get-DriveHealth -Source Wmi)
+        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter {
+            $ClassName -eq 'MSStorageDriver_FailurePredictData' -and $Namespace -eq 'root\WMI' -and $OperationTimeoutSec -eq 2
+        }
+    }
 }
 
 Describe 'Get-DriveHealth -Source Smartctl' {
@@ -479,16 +486,6 @@ public static class SmartctlProcessFake {
         $script:smartctlWaits | Should -Be @(2000, 1000)
     }
 
-    It 'keeps a Stop-Process error out of the caller''s ErrorVariable on the timeout path' {
-        $script:smartctlExited = $false
-        $script:smartctlHasExited = $false
-        Mock Stop-Process { Write-Error 'Cannot find a process with the process identifier 12345' }
-        $result = Invoke-Smartctl -Device 'D:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
-        $result | Should -BeNullOrEmpty
-        @($err).Count | Should -Be 1
-        "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and was stopped'
-    }
-
     It 'starts reading both streams before it waits for the process' {
         $script:smartctlLines = @('attribute table')
         $null = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
@@ -671,28 +668,33 @@ Describe 'Get-DriveHealthStats2Row' {
         }
     }
 
-    It 'does not write an error row when the partition lookup reports an error' {
-        Mock Find-Smartctl { 'C:\smartmontools\bin\smartctl.exe' }
-        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
-            [pscustomobject]@{ DeviceID = 'C:' }
-        }
-        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } {
-            Write-Error 'partition lookup failed'
-            [pscustomobject]@{ DiskNumber = 0 }
-        }
-        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
-            [pscustomobject]@{ FriendlyName = 'Disk 0'; SerialNumber = 'SN-0'; BusType = 11; FirmwareVersion = '1.0' }
-        }
-        Mock Invoke-Smartctl { '  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0' }
-        $result = @(Get-DriveHealthStats2Row)
-        $result.Count | Should -Be 1
-        $result[0] | Should -Be 'C:|Disk 0|SN-0|100||||'
-    }
 }
 
 Describe 'Get-DriveHealthStats2-Sensor.ps1' {
     BeforeAll {
         $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$null, [ref]$null)
+    }
+
+    # Ignore (not SilentlyContinue) keeps a cmdlet's non-terminating error out of every
+    # -ErrorVariable up the call chain, so a failed lookup or a race with an exiting smartctl
+    # cannot become an error row. This is asserted on the syntax tree, not with a mock: a Pester
+    # mock is a script function, and Windows PowerShell 5.1 throws NotSupportedException when a
+    # script function given -ErrorAction Ignore calls Write-Error, so a Write-Error mock cannot
+    # model a compiled cmdlet under Ignore on 5.1.
+    It 'passes -ErrorAction Ignore to <Name>' -ForEach @(
+        @{ Name = 'Stop-Process'; Match = { param($c) $c.GetCommandName() -eq 'Stop-Process' } }
+        @{ Name = 'the MSFT_Partition lookup'; Match = { param($c) $c.GetCommandName() -eq 'Get-CimInstance' -and $c.Extent.Text -match 'MSFT_Partition' } }
+        @{ Name = 'the per-drive MSFT_Disk lookup'; Match = { param($c) $c.GetCommandName() -eq 'Get-CimInstance' -and $c.Extent.Text -match 'MSFT_Disk' -and $c.Extent.Text -match 'Number=' } }
+    ) {
+        $calls = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object { & $Match $_ })
+        $calls.Count | Should -Be 1
+        $elements = @($calls[0].CommandElements)
+        $index = -1
+        for ($k = 0; $k -lt $elements.Count; $k++) {
+            if ($elements[$k] -is [System.Management.Automation.Language.CommandParameterAst] -and $elements[$k].ParameterName -eq 'ErrorAction') { $index = $k }
+        }
+        $index | Should -BeGreaterThan -1
+        $elements[$index + 1].Extent.Text | Should -Be 'Ignore'
     }
 
     It 'requires Windows PowerShell 5.1 and enables strict mode 3.0' {
