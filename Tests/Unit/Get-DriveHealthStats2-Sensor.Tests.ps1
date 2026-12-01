@@ -23,9 +23,9 @@ Describe 'Get-DriveHealthStats2Row' {
 
     It 'echoes a good artifact byte for byte' {
         $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
-        $lines = @('C:|Disk0|S0|100|99|98|97|96', 'D:|Disk1|S1|90||||')
-        Set-Content -LiteralPath $script:artifact -Value $lines
-        @(Get-DriveHealthStats2Row) | Should -Be $lines
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes("C:|Disk0|S0|100|99|98|97|96`r`nD:|Disk1|S1|90||||`r`n")
+        [System.IO.File]::WriteAllBytes($script:artifact, $bytes)
+        @(Get-DriveHealthStats2Row) | Should -Be ([System.IO.File]::ReadAllLines($script:artifact))
     }
 
     It 'returns one error row naming the registry value when the client directory is missing' {
@@ -41,30 +41,65 @@ Describe 'Get-DriveHealthStats2Row' {
         $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data has not been collected; run the Export-DriveHealthStats2 package|||||'
     }
 
-    It 'returns one error row when the artifact is empty' {
+    It 'returns no rows when the artifact is empty (a complete run with no SMART table)' {
         $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
         $null = New-Item -Path $script:artifact -ItemType File -Force
-        $result = @(Get-DriveHealthStats2Row)
-        $result.Count | Should -Be 1
-        $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data is empty; run the Export-DriveHealthStats2 package|||||'
+        @(Get-DriveHealthStats2Row) | Should -BeNullOrEmpty
     }
 
-    It 'returns one error row with the exception message when the artifact is unreadable' {
+    It 'returns one error row and leaks nothing when the read throws' {
         $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
         Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96'
         Mock Read-DriveHealthArtifactLines { throw 'access denied' }
-        $result = @(Get-DriveHealthStats2Row)
+        $err = @()
+        $result = @(Get-DriveHealthStats2Row -ErrorVariable err)
         $result.Count | Should -Be 1
         $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data could not be read: access denied|||||'
+        $err.Count | Should -Be 0
     }
 
-    It 'returns one error row when the artifact is stale' {
+    It 'returns one error row and leaks nothing when the artifact is really unreadable' -Skip:([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
         $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
         Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96'
-        [System.IO.File]::SetLastWriteTimeUtc($script:artifact, (Get-Date).ToUniversalTime().AddHours(-30))
+        # POSIX permissions: a file with no read bit makes ReadAllLines throw. Windows has no
+        # chmod, so this runs only off Windows; the throwing-mock test above covers the same catch
+        # on every platform and the allowlist test pins the read to .NET.
+        & chmod 000 $script:artifact
+        try {
+            $err = @()
+            $result = @(Get-DriveHealthStats2Row -ErrorVariable err)
+            $result.Count | Should -Be 1
+            $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|drive health data could not be read: '
+            $err.Count | Should -Be 0
+        }
+        finally {
+            & chmod 644 $script:artifact
+        }
+    }
+
+    It 'returns the row when the artifact is 25 hours old (fresh)' {
+        $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
+        Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96'
+        [System.IO.File]::SetLastWriteTimeUtc($script:artifact, [DateTime]::UtcNow.AddHours(-25))
+        @(Get-DriveHealthStats2Row) | Should -Be @('C:|Disk0|S0|100|99|98|97|96')
+    }
+
+    It 'returns one error row when the artifact is 27 hours old (stale)' {
+        $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
+        Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96'
+        [System.IO.File]::SetLastWriteTimeUtc($script:artifact, [DateTime]::UtcNow.AddHours(-27))
         $result = @(Get-DriveHealthStats2Row)
         $result.Count | Should -Be 1
         $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data is stale; run the Export-DriveHealthStats2 package|||||'
+    }
+
+    It 'returns one error row when the artifact has a future timestamp' {
+        $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
+        Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96'
+        [System.IO.File]::SetLastWriteTimeUtc($script:artifact, [DateTime]::UtcNow.AddHours(1))
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data has a future timestamp; check the endpoint clock|||||'
     }
 
     It 'returns one error row when a line is malformed' {
@@ -73,6 +108,56 @@ Describe 'Get-DriveHealthStats2Row' {
         $result = @(Get-DriveHealthStats2Row)
         $result.Count | Should -Be 1
         $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data is malformed; a line does not split into eight pipe-delimited fields|||||'
+    }
+
+    It 'treats a nine-field line as malformed' {
+        $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
+        Set-Content -LiteralPath $script:artifact -Value 'C:|Disk0|S0|100|99|98|97|96|extra'
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data is malformed; a line does not split into eight pipe-delimited fields|||||'
+    }
+}
+
+Describe 'Get-DriveHealthClientDirectory' {
+    It 'prefers the 64-bit view when both resolve' {
+        $dir64 = Join-Path $TestDrive 'client64'
+        $dir32 = Join-Path $TestDrive 'client32'
+        $null = New-Item -Path $dir64 -ItemType Directory -Force
+        $null = New-Item -Path $dir32 -ItemType Directory -Force
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { $dir64 }
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { $dir32 }
+        Get-DriveHealthClientDirectory | Should -Be $dir64
+    }
+
+    It 'falls back to the 32-bit view when the 64-bit view has no value' {
+        $dir32 = Join-Path $TestDrive 'client32'
+        $null = New-Item -Path $dir32 -ItemType Directory -Force
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { }
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { $dir32 }
+        Get-DriveHealthClientDirectory | Should -Be $dir32
+    }
+
+    It 'trims surrounding double quotes from the value' {
+        $dir = Join-Path $TestDrive 'client'
+        $null = New-Item -Path $dir -ItemType Directory -Force
+        Mock Get-TaniumClientPathFromView { '"' + $dir + '"' }
+        Get-DriveHealthClientDirectory | Should -Be $dir
+    }
+
+    It 'skips a value whose directory is gone and takes the next view' {
+        $dir32 = Join-Path $TestDrive 'client32'
+        $null = New-Item -Path $dir32 -ItemType Directory -Force
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { (Join-Path $TestDrive 'gone') }
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { $dir32 }
+        Get-DriveHealthClientDirectory | Should -Be $dir32
+    }
+
+    It 'returns the error row when neither view yields a live directory' {
+        Mock Get-TaniumClientPathFromView { }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be "Drive health could not be read|Sensor error|Tanium Client directory was not found; the 'Path' value under 'HKLM:\SOFTWARE\Tanium\Tanium Client' is missing|||||"
     }
 }
 
@@ -132,12 +217,11 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
         @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.InvocationOperator -ne 'Unknown' }, $true)) | Should -BeNullOrEmpty
     }
 
-    It 'makes no CIM, process, command-lookup or write call' {
-        $forbidden = 'Get-CimInstance', 'Start-Process', 'Get-Command', 'Set-Content', 'Out-File', 'New-Item', 'Remove-Item', 'Move-Item'
-        foreach ($name in $forbidden) {
-            @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq $name }, $true)).Count |
-                Should -Be 0 -Because "$name must not appear in a read-only sensor"
-        }
+    It 'calls only its own functions and Set-StrictMode, never a cmdlet (R-17 allowlist)' {
+        $functions = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+        $allowed = @($functions) + 'Set-StrictMode'
+        $commands = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        @($commands | Where-Object { $_ -and $allowed -notcontains $_ }) | Should -BeNullOrEmpty
         $script:Ast.Extent.Text | Should -Not -Match 'System\.Diagnostics\.Process'
         $script:Ast.Extent.Text | Should -Not -Match '\[System\.IO\.File\]::Write'
     }

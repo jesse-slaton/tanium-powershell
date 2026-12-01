@@ -203,9 +203,10 @@ Describe 'Get-DriveHealth -Source Smartctl' {
     }
 
     It 'does not charge CIM time against the smartctl budget' {
-        # Four drives with a slow partition lookup: if the partition time were charged against
-        # the 30000 ms smartctl budget (the round-2 N1 defect) the fourth drive would be dropped.
-        # The budget counts only smartctl time, so every drive still gets a row.
+        # Four drives with a slow partition lookup (4 x 700 ms = 2.8 s of CIM time). With a 2000 ms
+        # smartctl budget, charging the CIM time against it (the round-2 N1 defect) would spend the
+        # budget before the fourth drive and drop it. Only smartctl time is charged, so every drive
+        # still gets a row.
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
@@ -218,7 +219,7 @@ Describe 'Get-DriveHealth -Source Smartctl' {
             Start-Sleep -Milliseconds 700
             [pscustomobject]@{ DiskNumber = 0 }
         }
-        $result = @(Get-DriveHealth -Source Smartctl)
+        $result = @(Get-DriveHealth -Source Smartctl -SmartctlBudgetMs 2000)
         @($result.DriveLetter) | Should -Be @('C:', 'D:', 'E:', 'F:')
         Should -Invoke Invoke-Smartctl -Times 4 -Exactly
     }
@@ -631,6 +632,20 @@ Describe 'Format-DriveHealthRow' {
         }
         Format-DriveHealthRow -Health $health | Should -Be 'D:|Disk1|S1|90||||'
     }
+
+    It 'replaces pipes and newlines in every field with a space' {
+        $health = [pscustomobject]@{
+            DriveLetter                 = 'C:'
+            FriendlyName                = "Disk|0`nbad"
+            SerialNumber                = "S`r0"
+            ReallocatedSectorsCount     = 100
+            ReportedUncorrectableErrors = 99
+            CommandTimeout              = 98
+            CurrentPendingSectorCount   = 97
+            UncorrectableSectorCount    = 96
+        }
+        Format-DriveHealthRow -Health $health | Should -Be 'C:|Disk 0 bad|S 0|100|99|98|97|96'
+    }
 }
 
 Describe 'Format-DriveHealthError' {
@@ -783,6 +798,86 @@ Describe 'Export-DriveHealthStats2' {
         # Only the pre-existing directory remains; the temp file was removed.
         @(Get-ChildItem -LiteralPath (Split-Path $artifact) -Force).Count | Should -Be 1
     }
+
+    It 'checks ShouldProcess before the read, so -WhatIf never runs the read or smartctl' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        Mock Get-DriveHealthStats2Row { throw '-WhatIf must not reach the read' }
+        Mock Invoke-Smartctl { throw '-WhatIf must not run smartctl' }
+        $exitCode = Export-DriveHealthStats2 -WhatIf
+        $exitCode | Should -Be 0
+        Should -Invoke Get-DriveHealthStats2Row -Times 0 -Exactly
+        Should -Invoke Invoke-Smartctl -Times 0 -Exactly
+    }
+
+    It 'sweeps old temp files and keeps fresh ones' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        Mock Get-DriveHealthStats2Row { 'C:|Disk0|S0|100|99|98|97|96' }
+        $folder = Join-Path $script:clientDir 'Tools\DriveHealthStats2'
+        $null = New-Item -Path $folder -ItemType Directory -Force
+        $old = Join-Path $folder '.drive-health.deadbeef.tmp'
+        $fresh = Join-Path $folder '.drive-health.cafebabe.tmp'
+        Set-Content -LiteralPath $old -Value 'stale'
+        Set-Content -LiteralPath $fresh -Value 'fresh'
+        [System.IO.File]::SetLastWriteTimeUtc($old, [DateTime]::UtcNow.AddHours(-2))
+        [System.IO.File]::SetLastWriteTimeUtc($fresh, [DateTime]::UtcNow)
+        $exitCode = Export-DriveHealthStats2
+        $exitCode | Should -Be 0
+        [System.IO.File]::Exists($old) | Should -Be $false
+        [System.IO.File]::Exists($fresh) | Should -Be $true
+    }
+
+    It 'retries the replace/move when a reader holds the artifact, then succeeds' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        Mock Get-DriveHealthStats2Row { 'C:|Disk0|S0|100|99|98|97|96' }
+        $script:attempts = 0
+        Mock Move-DriveHealthArtifact {
+            $script:attempts++
+            if ($script:attempts -le 2) { throw (New-Object System.IO.IOException 'file in use') }
+        }
+        $exitCode = Export-DriveHealthStats2
+        $exitCode | Should -Be 0
+        $script:attempts | Should -Be 3
+    }
+
+    It 'rethrows the last IOException so the package reports the write failure' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        Mock Get-DriveHealthStats2Row { 'C:|Disk0|S0|100|99|98|97|96' }
+        $script:attempts = 0
+        Mock Move-DriveHealthArtifact {
+            $script:attempts++
+            throw (New-Object System.IO.IOException 'file in use')
+        }
+        $exitCode = Export-DriveHealthStats2 -ErrorVariable err -ErrorAction SilentlyContinue
+        $exitCode | Should -Be 1
+        $script:attempts | Should -Be 5
+        "$err" | Should -Match 'could not write the drive-health artifact'
+    }
+
+    It 'writes UTF-8 with a BOM so a non-ASCII serial survives a write and a read' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        $serial = 'SN-' + [char]0x00E9
+        Mock Get-DriveHealthStats2Row { "C:|Disk0|$serial|100||||" }
+        $exitCode = Export-DriveHealthStats2
+        $exitCode | Should -Be 0
+        $artifact = Join-Path $script:clientDir 'Tools\DriveHealthStats2\drive-health.txt'
+        $bytes = [System.IO.File]::ReadAllBytes($artifact)
+        $bytes[0..2] | Should -Be @(0xEF, 0xBB, 0xBF)
+        @([System.IO.File]::ReadAllLines($artifact)) | Should -Be @("C:|Disk0|$serial|100||||")
+    }
+
+    It 'returns exactly one error and exit 1 when the folder path exists as a file' {
+        Mock Get-DriveHealthClientDirectory { $script:clientDir }
+        Mock Get-DriveHealthStats2Row { 'C:|Disk0|S0|100|99|98|97|96' }
+        $tools = Join-Path $script:clientDir 'Tools'
+        $null = New-Item -Path $tools -ItemType Directory -Force
+        Set-Content -LiteralPath (Join-Path $tools 'DriveHealthStats2') -Value 'a file, not a folder'
+        $err = @()
+        $exitCode = Export-DriveHealthStats2 -ErrorVariable err -ErrorAction SilentlyContinue
+        $exitCode | Should -Be 1
+        # Exactly one 'could not write' report from the catch; the -ErrorAction Stop escalation
+        # also records the raw New-Item error under -ErrorVariable, so count only the report.
+        @($err | Where-Object { "$_" -match 'could not write the drive-health artifact' }).Count | Should -Be 1
+    }
 }
 
 Describe 'Export-DriveHealthStats2-Package.ps1' {
@@ -832,8 +927,15 @@ Describe 'Export-DriveHealthStats2-Package.ps1' {
     }
 
     It 'defines the smartctl budget at 30000 ms and the CIM timeout at 10 s in one place' {
-        $script:Ast.Extent.Text | Should -Match 'SmartctlBudgetMs = 30000'
-        $script:Ast.Extent.Text | Should -Match 'CimOperationTimeoutSec = 10'
+        $func = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-DriveHealth' }, $true))
+        $func.Count | Should -Be 1
+        $params = @($func[0].Body.ParamBlock.Parameters)
+        $smartctlParam = @($params | Where-Object { $_.Name.VariablePath.UserPath -eq 'SmartctlBudgetMs' })
+        $smartctlParam.Count | Should -Be 1
+        $smartctlParam[0].DefaultValue.Extent.Text | Should -Be '30000'
+        $cimParam = @($params | Where-Object { $_.Name.VariablePath.UserPath -eq 'CimOperationTimeoutSec' })
+        $cimParam.Count | Should -Be 1
+        $cimParam[0].DefaultValue.Extent.Text | Should -Be '10'
     }
 
     It 'the body is one call to Export-DriveHealthStats2 followed by exit $exitCode' {
@@ -848,8 +950,8 @@ Describe 'Export-DriveHealthStats2-Package.ps1' {
 
     It 'writes the artifact atomically with a temp file, then Move or Replace' {
         $script:Ast.Extent.Text | Should -Match 'WriteAllLines\(\$tmp'
-        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Replace\(\$tmp, \$artifact, \[NullString\]::Value\)'
-        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Move\(\$tmp, \$artifact\)'
+        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Replace\(\$Source, \$Destination, \[NullString\]::Value\)'
+        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Move\(\$Source, \$Destination\)'
     }
 
     It 'names the pinned provenance source and the inlined functions in .NOTES' {
@@ -868,6 +970,13 @@ Describe 'Export-DriveHealthStats2-Package.ps1' {
         $text | Should -Match 'ReadToEndAsync'
         $text | Should -Match 'HasExited'
         $text | Should -Match 'Stop-Process'
+    }
+
+    It 'stops smartctl with -WhatIf:$false -Confirm:$false so a -WhatIf run still stops it' {
+        $stop = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-Process' }, $true))
+        $stop.Count | Should -Be 1
+        $stop[0].Extent.Text | Should -Match '-WhatIf:\$false'
+        $stop[0].Extent.Text | Should -Match '-Confirm:\$false'
     }
 
     It 'wraps every if/switch/loop used as a hashtable value in a subexpression' {
