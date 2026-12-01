@@ -6,20 +6,20 @@ Every row cites a file that uses it; nothing is listed on trust.
 
 ## PowerShell modules (PowerShell Gallery)
 
-| Name | Source | Why it is needed | Pinned version | Used by |
+| Name | Source | Why it is needed | Version | Used by |
 |---|---|---|---|---|
-| PSSQLite | PSGallery | Invoke-SqliteQuery for the Tanium Client Deploy databases; scripts warn and skip when absent | 1.1.0 (latest, 2020-05-18) | the 15 scripts that call Invoke-SqliteQuery (find them with: git grep -l Invoke-SqliteQuery) |
-| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs | 2.1.0, revision 2 (the Gallery lists four parts) | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
-| MSI | PSGallery | MSI product version read; optional, warns when absent | 3.3.4-g8054ce9b13 (unmaintained since 2020) | Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1 |
+| PSSQLite | PSGallery | Invoke-SqliteQuery for the Tanium Client Deploy databases; scripts warn and skip when absent | latest 1.1.0, 2020-05-18; not pinned | the 15 scripts that call Invoke-SqliteQuery (find them with: git grep -l Invoke-SqliteQuery) |
+| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs | latest 2.1.0 revision 2; not pinned | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
+| MSI | PSGallery | installed for the MSI version path in Get-InstallerVersion.ps1, which calls Get-MSIFileInformation; NOTE that the published 3.3.4 module does not export that cmdlet, so the path cannot succeed today (tracked separately) | latest 3.3.4, 2020-02-17, unmaintained; not pinned | Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1 |
 
 ## Development and CI only
 
-| Name | Source | Pinned version | Used by |
+| Name | Source | Version | Used by |
 |---|---|---|---|
-| Pester | PSGallery | 5.6.1 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
-| PSScriptAnalyzer | PSGallery | 1.23.0 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
-| gitleaks | GitHub release | 8.30.1 | .github/workflows/gitleaks.yml |
-| actionlint | GitHub release | unpinned | .gates.toml |
+| Pester | PSGallery | pinned 5.6.1 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| PSScriptAnalyzer | PSGallery | pinned 1.23.0 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| gitleaks | GitHub release | pinned 8.30.1 | .github/workflows/gitleaks.yml |
+| actionlint | GitHub release | unpinned, skip when absent | .gates.toml |
 
 ## External repositories
 
@@ -36,7 +36,7 @@ None. No tracked script clones or loads another repository.
 No baseline scan tool (STIG or CIS) is a dependency: no tracked script uses one. If one is ever wanted
 (see issue #30), the pick is HardeningKitty (https://github.com/scipag/HardeningKitty, MIT, runs on
 Windows PowerShell 5.1 and PowerShell 7, read-only Invoke-HardeningKitty -Mode Audit, needs no DSC or
-WinRM). Its limits: the DISA STIG lists are old (Windows 10 and Server 2019 STIG v2r1; none for Server
+WinRM, and must run elevated because it reads machine-wide settings). Its limits: the DISA STIG lists are old (Windows 10 and Server 2019 STIG v2r1; none for Server
 2022/2025 or Windows 11), so it fits CIS and Microsoft baseline auditing, not current DISA STIG auditing.
 Alternatives: Tanium Comply first, if the tenant is licensed (no third-party code); PowerSTIG only for
 DISA-exact needs and only if Windows PowerShell 5.1 and classic DSC 1.1 are acceptable.
