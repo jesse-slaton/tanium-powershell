@@ -81,9 +81,11 @@ function Get-InstallerVersion {
         }
 
         '.msi' {
-            # Use MSI module from PSGallery (Install-Module MSI)
+            # The MSI module from the Gallery. Its only release is a prerelease, and
+            # PowerShellGet 1.0, which ships with Windows PowerShell 5.1, cannot install a
+            # prerelease at all, so the working install is from PowerShell 7.
             if (-not (Get-Module -ListAvailable -Name MSI)) {
-                Write-Warning "MSI module not installed. Install with: Install-Module MSI -Scope CurrentUser"
+                Write-Warning "MSI module not installed. From PowerShell 7 run: Install-PSResource MSI -Prerelease. PowerShellGet on Windows PowerShell 5.1 cannot install this prerelease."
                 Write-Warning "Skipping version extraction for MSI file"
                 return $null
             }
