@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (194 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (193 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -22,21 +22,22 @@ fix, retire, or move to powershell-utilities. Tracking issue: #50.
 The Tanium Client Deploy/Patch function files under `Admin/Office/`, `Admin/FileSystem/`,
 `Admin/Deploy/`, `Admin/System/`, `Packages/Office/`, `Packages/Registry/`, and a few files under
 `Packages/FileSystem/`, `Packages/System/`, `Packages/General/` and `Admin/Software/` are the pieces of a
-third-party TaniumClient module (`Packages/Office/TaniumClient.psd1-Package.ps1` is its manifest). They
-define one function each and are admin workstation tools, not endpoint packages, so they are listed as
-admin/API scripts. Many of their helper functions (`Get-PowerShellType`, `Get-Bitness`, `Test-Command`,
-`Test-XmlFile`, `Read-XmlFile`, `New-Download`, and several Patch process getters) are exported by the
-manifest but have no file in this repository, so the module as committed is incomplete.
+third-party TaniumClient module. They define one function each and are admin workstation tools, not
+endpoint packages, so they are listed as admin/API scripts. The module's manifest,
+`Packages/Office/TaniumClient.psd1-Package.ps1`, retired in #29 (see `ARCHIVED.md`): it carried a
+"all rights reserved" copyright with no upstream that resolves, and it exported 153 functions while
+only 120 had a file here, so it described a module this repository does not have. Whether those
+function files stay as this repository's own code or are retired with it is #29's remaining work.
 
 ## Summary
 
 | Decision | Files |
 |---|---|
 | keep | 173 |
-| fix | 4 |
+| fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 194 |
+| total | 193 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -193,7 +194,6 @@ self-contained, inlined wrapper per PR.
 | `Packages/Office/Set-TaniumClientSettingCli-Package.ps1` | sets a Tanium Client setting via the TaniumClient CLI | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Set-TaniumClientVdiSetting-Package.ps1` | sets the Tanium Client VDI settings | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Start-TaniumClient-Package.ps1` | starts the Tanium Client service | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
-| `Packages/Office/TaniumClient.psd1-Package.ps1` | module manifest for the TaniumClient module (misnamed .ps1) | module (manifest) | no | n/a | manifest ModuleToProcess points at a non-colocated psm1; packaging may colocate it, unconfirmed | fix |
 | `Packages/Office/Test-Office64bit-Package.ps1` | reports whether Outlook is 64-bit by parsing its PE header | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Test-TaniumClientDirectoryAccess-Package.ps1` | tests whether the Tanium Client directory is readable | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Test-TaniumClientPeering-Package.ps1` | tests whether the Tanium Client is peering | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | calls undefined Get-TaniumClientPeer; else none | keep |
