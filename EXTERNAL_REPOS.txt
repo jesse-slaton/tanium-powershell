@@ -10,7 +10,7 @@ Every row cites a file that uses it; nothing is listed on trust.
 | Name | Source | Why it is needed | Version | Used by |
 |---|---|---|---|---|
 | PSSQLite | PSGallery | Invoke-SqliteQuery for the Tanium Client Deploy databases. Most callers guard with Test-Command and warn instead of failing; Admin/Office/Get-TaniumClientDeployEussActivities-Package.ps1 calls it unguarded, so it errors without the module (tracked separately) | pinned 1.1.0 (2020-05-18) | the 15 scripts that call Invoke-SqliteQuery (find them with: git grep -l Invoke-SqliteQuery) |
-| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs | pinned 2.1.0.2 | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
+| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs | pinned to version 2.1.0.2 | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
 | MSI | PSGallery | installed for the MSI version path in Get-InstallerVersion.ps1, which calls Get-MSIFileInformation; the published module does not export that cmdlet, so the path cannot succeed today (tracked separately). The current release is a prerelease, so installing it needs -AllowPrerelease | pinned 3.3.4-g8054ce9b13 (prerelease, 2020-02-17, unmaintained) | Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1 |
 
 ## Development and CI only
