@@ -45,7 +45,7 @@
 
 .NOTES
     Author: Jesse Slaton
-    Requires: MSCatalogLTS module (Install-Module MSCatalogLTS)
+    Requires: MSCatalogLTS module, pinned: Install-Module MSCatalogLTS -RequiredVersion 2.1.0.2
     Version: 1.0.0
     Related Issue: #8
     License: MIT
@@ -103,12 +103,14 @@ if (-not (Get-Module -ListAvailable -Name MSCatalogLTS)) {
     if ($install -eq 'Y' -or $install -eq 'y') {
         Write-Host "`nInstalling MSCatalogLTS module..." -ForegroundColor Cyan
         try {
-            Install-Module -Name MSCatalogLTS -Scope CurrentUser -Force -AllowClobber
+            # Pinned: this script dot-sources the module's private Get-UpdateLinks.ps1, which a
+            # later release may move or change, so a floating install is not reproducible.
+            Install-Module -Name MSCatalogLTS -RequiredVersion 2.1.0.2 -Scope CurrentUser -Force -AllowClobber
             Write-Host "MSCatalogLTS module installed successfully!" -ForegroundColor Green
         }
         catch {
             Write-Error "Failed to install MSCatalogLTS module: $_"
-            Write-Host "`nPlease install manually with: Install-Module MSCatalogLTS -Scope CurrentUser"
+            Write-Host "`nPlease install manually with: Install-Module MSCatalogLTS -RequiredVersion 2.1.0.2 -Scope CurrentUser"
             exit 1
         }
     }
