@@ -6,6 +6,10 @@ function Get-TaniumClientDeployEussActivities {
         [string]$Type = 'All'
     )
     if (Test-Path -Path $Path) {
+        if ($Type -ne 'All' -and -not (Test-Command -Name 'Invoke-SqliteQuery')) {
+            Write-Warning 'Unable to find cmdlet Invoke-SqliteQuery. Install-Module PSSQLite'
+            return
+        }
         switch ($Type) {
             'All' {
                 $DeployEussActivities = Get-TaniumClientDbTable -Path $Path -Table 'activities'
