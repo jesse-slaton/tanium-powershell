@@ -51,10 +51,10 @@ test stub, and records the removal in `ARCHIVED.md`.
 
 **Acceptance criteria:**
 
-- Each script moves to `Archive/` with its existing path preserved under the archive root,
-  per the retirement reasons recorded in `INVENTORY.md`.
+- Each script is removed from the tree with `git rm` (there is no `Archive/` folder), per the
+  retirement reasons recorded in `INVENTORY.md`.
 - Each script's docs page and test stub (listed above) are removed with it.
-- Create `ARCHIVED.md` at the repo root (later parts append to it) with a dated section that names
+- Append to `ARCHIVED.md` at the repo root (issue #28 created it) with a dated section that names
   this issue, records the commit SHA this part runs from (the last commit that still contains the
   files), and a `Path | What it did` table (descriptions from `INVENTORY.md`), noting each file can
   be restored with `git show <sha>:"<path>"`.
@@ -91,8 +91,8 @@ test stub, and records the removal in `ARCHIVED.md`.
 
 **Acceptance criteria:**
 
-- Each script moves to `Archive/` with its existing path preserved under the archive root,
-  per the retirement reasons recorded in `INVENTORY.md`.
+- Each script is removed from the tree with `git rm` (there is no `Archive/` folder), per the
+  retirement reasons recorded in `INVENTORY.md`.
 - Each script's docs page and test stub (listed above) are removed with it.
 - Append to `ARCHIVED.md` a dated section that names this issue, records the commit SHA this part
   runs from, and a `Path | What it did` table with the same `git show <sha>:"<path>"` restore note.

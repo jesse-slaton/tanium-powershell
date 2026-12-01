@@ -20,7 +20,7 @@ It also covers shared code under `Modules/` and the copy-paste helpers under
 `Packages/Templates/`, where the rules apply to a file's role. This repository has
 no `Scripts/` directory.
 
-Rules apply to new and modified files. Legacy scripts and content under `Archive/`
+Rules apply to new and modified files. Legacy scripts
 are not proof of compliance, and a file only has to satisfy every rule once a PR
 edits it (rule R-31). `Tests/**` is exempt from rule R-01 (Pester needs
 `<Name>.Tests.ps1`) and from the header part of rule R-07, because Pester files and
