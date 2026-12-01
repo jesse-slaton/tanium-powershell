@@ -92,9 +92,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Check for required module and offer to install
-if (-not (Get-Module -ListAvailable -Name MSCatalogLTS)) {
-    Write-Host "MSCatalogLTS module is not installed." -ForegroundColor Yellow
+# The script dot-sources the module's private Get-UpdateLinks.ps1, so it needs this exact
+# version. Checking only the module name would let a different installed version through and
+# Import-Module would load it.
+$MSCatalogVersion = '2.1.0.2'
+$installed = @(Get-Module -ListAvailable -Name MSCatalogLTS | Where-Object { $_.Version -eq $MSCatalogVersion })
+
+if ($installed.Count -eq 0) {
+    $anyVersion = @(Get-Module -ListAvailable -Name MSCatalogLTS)
+    if ($anyVersion.Count -gt 0) {
+        Write-Host "MSCatalogLTS $MSCatalogVersion is required, but $(($anyVersion | ForEach-Object { $_.Version }) -join ', ') is installed." -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "MSCatalogLTS module is not installed." -ForegroundColor Yellow
+    }
     Write-Host "This module is required to search and download updates from Microsoft Update Catalog."
     Write-Host ""
 
@@ -105,7 +116,7 @@ if (-not (Get-Module -ListAvailable -Name MSCatalogLTS)) {
         try {
             # Pinned: this script dot-sources the module's private Get-UpdateLinks.ps1, which a
             # later release may move or change, so a floating install is not reproducible.
-            Install-Module -Name MSCatalogLTS -RequiredVersion 2.1.0.2 -Scope CurrentUser -Force -AllowClobber
+            Install-Module -Name MSCatalogLTS -RequiredVersion $MSCatalogVersion -Scope CurrentUser -Force -AllowClobber
             Write-Host "MSCatalogLTS module installed successfully!" -ForegroundColor Green
         }
         catch {
@@ -116,12 +127,12 @@ if (-not (Get-Module -ListAvailable -Name MSCatalogLTS)) {
     }
     else {
         Write-Host "`nCannot proceed without MSCatalogLTS module." -ForegroundColor Red
-        Write-Host "Install manually with: Install-Module MSCatalogLTS -Scope CurrentUser"
+        Write-Host "Install manually with: Install-Module MSCatalogLTS -RequiredVersion $MSCatalogVersion -Scope CurrentUser"
         exit 1
     }
 }
 
-Import-Module MSCatalogLTS
+Import-Module MSCatalogLTS -RequiredVersion $MSCatalogVersion -ErrorAction Stop
 
 # Import TaniumDeployPackage module for reusable package generation functions
 $TaniumModulePath = Join-Path $PSScriptRoot "..\..\..\Modules\TaniumDeployPackage"
