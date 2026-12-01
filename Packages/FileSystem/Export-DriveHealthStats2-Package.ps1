@@ -661,7 +661,10 @@ function Export-DriveHealthStats2 {
     try {
         [System.IO.File]::WriteAllLines($tmp, $rows, [System.Text.Encoding]::ASCII)
         if ([System.IO.File]::Exists($artifact)) {
-            [System.IO.File]::Replace($tmp, $artifact, $null)
+            # [NullString]::Value, not $null: PowerShell converts $null to '' for a .NET string
+            # argument, and File.Replace rejects '' as the backup path on both .NET Framework (5.1)
+            # and .NET (7). NullString passes a real null, meaning no backup (#159).
+            [System.IO.File]::Replace($tmp, $artifact, [NullString]::Value)
         }
         else {
             [System.IO.File]::Move($tmp, $artifact)

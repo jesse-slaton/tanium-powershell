@@ -742,9 +742,9 @@ Describe 'Export-DriveHealthStats2' {
         @(Get-ChildItem -LiteralPath (Split-Path $artifact) -File).Name | Should -Be @('drive-health.txt')
     }
 
-    It 'replaces an existing artifact' -Skip:([System.Environment]::OSVersion.Platform -ne 'Win32NT') {
-        # File.Replace with a null backup is exercised here; Windows PowerShell 5.1 accepts the
-        # empty-string conversion of $null, while .NET 7 rejects it, so this runs on Windows only.
+    It 'replaces an existing artifact' {
+        # Runs on every platform: this is the second-run path (R-22). A $null backup argument
+        # becomes '' and File.Replace throws on 5.1 and 7 alike, so this test must not be skipped.
         Mock Get-DriveHealthClientDirectory { $script:clientDir }
         Mock Get-DriveHealthStats2Row { 'D:|Disk1|S1|90||||' }
         $artifact = Join-Path $script:clientDir 'Tools\DriveHealthStats2\drive-health.txt'
@@ -848,7 +848,7 @@ Describe 'Export-DriveHealthStats2-Package.ps1' {
 
     It 'writes the artifact atomically with a temp file, then Move or Replace' {
         $script:Ast.Extent.Text | Should -Match 'WriteAllLines\(\$tmp'
-        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Replace\(\$tmp, \$artifact, \$null\)'
+        $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Replace\(\$tmp, \$artifact, \[NullString\]::Value\)'
         $script:Ast.Extent.Text | Should -Match '\[System\.IO\.File\]::Move\(\$tmp, \$artifact\)'
     }
 
