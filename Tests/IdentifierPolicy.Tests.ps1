@@ -148,6 +148,12 @@ Describe 'Test-TrackedIdentifiers version suppression' {
         $r.Text | Should -Match 'a\.txt:1:10 ipv4'
     }
 
+    It 'does not report a four-part version assigned to a version variable' {
+        # A pinned version is usually written this way in PowerShell.
+        $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "`$ModuleVersion = '2.1.0.2'`n" } -Allow 'ips = [ "198.51.100.0/24" ]')
+        $r.Code | Should -Be 0 -Because $r.Text
+    }
+
     It 'does not report a dotted number directly after a version keyword' {
         $r = Invoke-Scan (New-FixtureRepo @{ 'a.txt' = "version = 1.2.3.4`nVersion: 5.6.7.8`n" } -Allow 'ips = [ "198.51.100.0/24" ]')
         $r.Code | Should -Be 0 -Because $r.Text
