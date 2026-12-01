@@ -320,10 +320,16 @@ unchanged (help may be shortened), and its `.NOTES` names each source file:
 `Imported from jesse-slaton/powershell-utilities at <full 40-character sha>, from <file>[, <file>].`
 Reopen this only when #69 confirms module import from sensors and `TPowershell.exe`
 and a signed, versioned module install package exists.
+Why: nothing delivers modules to endpoints, so an import would fail there; a pinned
+copy keeps the code 5.1-compatible and testable here while powershell-utilities
+moves to PowerShell 7 only. The cost is that a later fix there does not reach
+endpoints until it is ported by hand. The full analysis (options, deploy-by-path,
+versioning, 5.1 compatibility) is the decision comment on #55:
+https://github.com/jesse-slaton/tanium-powershell/issues/55#issuecomment-7296510543
 
 Checked by review (the #68 build step and CI stale-copy failure, and the #69 host
-confirmation, are not yet landed). Reviewers check that an import from powershell-utilities
-carries the provenance line.
+confirmation, are not yet landed). Reviewers check that each inlined copy from
+powershell-utilities carries the provenance line.
 
 ## Sensors
 
