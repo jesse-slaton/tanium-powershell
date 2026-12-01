@@ -578,6 +578,21 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
             Should -BeNullOrEmpty
     }
 
+    It 'has no Select-Object -First/-Last because Select-Object -First stops upstream with an exception that 5.1 can surface into catch' {
+        $offenders = @(
+            $script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
+                Where-Object {
+                    $_.GetCommandName() -eq 'Select-Object' -and
+                    @($_.CommandElements |
+                        Where-Object {
+                            $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                            $_.ParameterName -in @('First', 'Last')
+                        }).Count -gt 0
+                }
+        )
+        $offenders | Should -BeNullOrEmpty
+    }
+
     It 'has no empty catch block' {
         $catchBlocks = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CatchClauseAst] }, $true))
         foreach ($catch in $catchBlocks) {

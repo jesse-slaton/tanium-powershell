@@ -69,6 +69,12 @@
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with
     their module import removed. This copy is frozen at the pinned SHA and does not track
     later fixes made in powershell-utilities.
+    Declared difference from the pinned source: the two single-result lookups (the WMI
+    $smart lookup and the per-drive partition lookup) collect into an array and index it
+    rather than piping through Select-Object -First 1, because on Windows PowerShell 5.1
+    Select-Object -First stops its upstream cmdlet by throwing StopUpstreamCommandsException,
+    which a streaming CIM cmdlet such as Get-CimInstance can surface into the enclosing
+    try/catch as a false failure.
 #>
 Set-StrictMode -Version 3.0
 
@@ -131,7 +137,8 @@ function Get-DriveHealth {
             if ($pathParts.Count -lt 3) { continue }
             $instance = $pathParts[2]
             if (-not $instance) { continue }
-            $smart = @($smartData | Where-Object { "$($_.InstanceName)" -match [regex]::Escape($instance) }) | Select-Object -First 1
+            $smart = @($smartData | Where-Object { "$($_.InstanceName)" -match [regex]::Escape($instance) })
+            if ($smart) { $smart = $smart[0] }
             if (-not $smart) { continue }
             $values = @{}
             foreach ($attribute in @(ConvertFrom-SmartVendorSpecific -VendorSpecific $smart.VendorSpecific)) {
@@ -187,7 +194,8 @@ function Get-DriveHealth {
         # answer) reports empty disk details rather than failing the drive, and Ignore keeps the
         # error out of the caller's -ErrorVariable (SilentlyContinue on an assigned call would
         # leak it into a spurious error row) (R-06).
-        $partition = Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -Filter "DriveLetter='$($letter.Substring(0, 1))'" -OperationTimeoutSec 2 -ErrorAction Ignore | Select-Object -First 1
+        $partition = @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -Filter "DriveLetter='$($letter.Substring(0, 1))'" -OperationTimeoutSec 2 -ErrorAction Ignore)
+        if ($partition) { $partition = $partition[0] }
         # Ignore: a partition number with no matching disk reports empty disk details rather than
         # failing the drive (R-06).
         $disk = if ($partition) {
@@ -285,7 +293,8 @@ function Invoke-Smartctl {
         # blank lines are kept, matching what the former @(& smartctl -A ...) call returned.
         $output = @($text -split "`r?`n")
         if ($output.Count -gt 0 -and $output[$output.Count - 1] -eq '') {
-            $output = @($output | Select-Object -First ($output.Count - 1))
+            $output = [System.Collections.Generic.List[string]]$output
+            $output.RemoveAt($output.Count - 1)
         }
 
         # Bit 2 alone can still come with a usable table; without one the drive would be skipped silently.
