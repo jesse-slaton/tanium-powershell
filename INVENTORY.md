@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (195 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (196 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 173 |
+| keep | 174 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 195 |
+| total | 196 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -241,3 +241,4 @@ self-contained, inlined wrapper per PR.
 | `Tools/Install-GitHooks.ps1` | installs, or with -Uninstall removes, the pre-commit and pre-push shims in this clone's hooks directory; opt-in | repository tooling | no | missing NOTES | PowerShell 7 only (the shims call pwsh) | keep |
 | `Tools/Invoke-PesterGate.ps1` | runs the repository Pester suite the way the local gate does | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (the gate runs pwsh) | keep |
 | `Tools/Test-TrackedCharacters.ps1` | rejects emoji and search-hostile characters in tracked files, honoring the .emoji-allow.toml exclusions | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
+| `Tools/Test-TrackedIdentifiers.ps1` | fails on any host, email domain, UNC path, workstation path or IPv4 address in a tracked file that is not on the public-vendor allowlist | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |

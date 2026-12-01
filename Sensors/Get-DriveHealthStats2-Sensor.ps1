@@ -45,6 +45,15 @@
     values per fixed drive). A failure returns
     'Drive health could not be read|Sensor error|<message>|||||' and still exits 0.
 
+    Every external call is bounded (R-18). The Win32_LogicalDisk query and each
+    Get-Partition / Get-Disk call run through CIM with a 2-second operation timeout, and
+    smartctl shares a single 2000 ms runtime budget across all drives. The worst case is
+    2 seconds for the logical-disk query plus 2 seconds for the smartctl budget plus 4
+    seconds per fixed drive (a 2-second Get-Partition and a 2-second Get-Disk), so about
+    8 seconds on a one-drive endpoint and 20 seconds on a four-drive endpoint. On slow
+    storage the sensor can therefore exceed the R-18 1000 ms budget; moving the R-30
+    package-plus-sensor split to its own issue is tracked in #TBD-R30.
+
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/FileSystem/Get-DriveHealthStats2-Sensor.ps1, Modules/StorageHealth/Public/Get-DriveHealth.ps1, Modules/StorageHealth/Private/StorageHealthHelpers.ps1.
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with
     their module import removed. This copy is frozen at the pinned SHA and does not track
@@ -87,10 +96,10 @@ function Get-DriveHealth {
         param($DriveLetter, $Disk, [hashtable]$Values)
         [pscustomobject]@{
             DriveLetter                 = $DriveLetter
-            FriendlyName                = if ($Disk) { $Disk.FriendlyName }
-            SerialNumber                = if ($Disk) { $Disk.SerialNumber }
-            BusType                     = if ($Disk) { $Disk.BusType }
-            FirmwareVersion             = if ($Disk) { $Disk.FirmwareVersion }
+            FriendlyName                = $(if ($Disk) { $Disk.FriendlyName })
+            SerialNumber                = $(if ($Disk) { $Disk.SerialNumber })
+            BusType                     = $(if ($Disk) { $Disk.BusType })
+            FirmwareVersion             = $(if ($Disk) { $Disk.FirmwareVersion })
             ReallocatedSectorsCount     = $Values[5]
             ReportedUncorrectableErrors = $Values[187]
             CommandTimeout              = $Values[188]
@@ -103,7 +112,9 @@ function Get-DriveHealth {
         $smartData = @(Get-CimInstance -Namespace 'root\WMI' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)
         $busTypes = 'ATA', 'SATA', 'RAID', 'NVMe', 'USB', 'SAS'
         foreach ($disk in @(Get-Disk | Where-Object { $busTypes -contains "$($_.BusType)" })) {
-            $instance = @("$($disk.Path)" -split '#')[2]
+            $pathParts = @("$($disk.Path)" -split '#')
+            if ($pathParts.Count -lt 3) { continue }
+            $instance = $pathParts[2]
             if (-not $instance) { continue }
             $smart = @($smartData | Where-Object { "$($_.InstanceName)" -match [regex]::Escape($instance) }) | Select-Object -First 1
             if (-not $smart) { continue }
@@ -117,23 +128,52 @@ function Get-DriveHealth {
         return
     }
 
+    # smartctl is often not installed on endpoints. Check once, up front, and fail the whole read
+    # with a terminating throw (which -ErrorAction SilentlyContinue on the caller does not
+    # suppress) instead of relying on Process.Start() failing: a .NET method exception does not
+    # stop a function that runs under SilentlyContinue, so each later statement would still run.
+    if (-not (Get-Command -Name smartctl -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'smartctl.exe was not found on PATH; install smartmontools to read drive health'
+    }
     $pattern = '^\s*(\d+)\s+(\w+)\s+(\w+)\s+(\d+)\s+(\d+)\s+([\d-]+)\s+([\w-]+)\s+(\w+)\s+([\w-]+)\s+(\d+)'
-    foreach ($drive in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop)) {
-        $letter = "$($drive.DeviceID)"
-        $values = @{}
-        foreach ($line in @(Invoke-Smartctl -Device $letter)) {
-            if ("$line" -match $pattern) {
-                $values[[int]$Matches[1]] = [int]$Matches[4]
+    # Bound every external call (R-18). Get-Partition and Get-Disk run through a DCOM CimSession
+    # with a 2-second operation timeout (DCOM, not WinRM, so it does not need the WinRM service).
+    # smartctl shares one 2000 ms budget across all drives instead of waiting 5 seconds per drive.
+    $cimOption = New-CimSessionOption -Protocol Dcom
+    $cimSession = New-CimSession -ComputerName localhost -SessionOption $cimOption -OperationTimeoutSec 2 -ErrorAction SilentlyContinue
+    $partitionParams = @{ ErrorAction = 'SilentlyContinue' }
+    $diskParams = @{ ErrorAction = 'SilentlyContinue' }
+    if ($cimSession) {
+        $partitionParams.CimSession = $cimSession
+        $diskParams.CimSession = $cimSession
+    }
+    $smartctlBudgetMs = 2000
+    $smartctlBudget = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        foreach ($drive in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop -OperationTimeoutSec 2)) {
+            $letter = "$($drive.DeviceID)"
+            if ($smartctlBudget.ElapsedMilliseconds -ge $smartctlBudgetMs) {
+                Write-Error -Message ("smartctl runtime budget of {0} ms was spent before reading {1}; the drive was not read" -f $smartctlBudgetMs, $letter)
+                continue
             }
+            $values = @{}
+            foreach ($line in @(Invoke-Smartctl -Device $letter -TimeoutMilliseconds ($smartctlBudgetMs - $smartctlBudget.ElapsedMilliseconds))) {
+                if ("$line" -match $pattern) {
+                    $values[[int]$Matches[1]] = [int]$Matches[4]
+                }
+            }
+            if ($values.Count -eq 0) { continue }
+            # SilentlyContinue: a fixed drive with no matching partition reports empty disk
+            # details rather than failing the drive.
+            $partition = Get-Partition -DriveLetter $letter.Substring(0, 1) @partitionParams | Select-Object -First 1
+            # SilentlyContinue: a partition number with no matching disk reports empty disk
+            # details rather than failing the drive.
+            $disk = if ($partition) { Get-Disk -Number $partition.DiskNumber @diskParams }
+            ConvertTo-DriveHealthRecord -DriveLetter $letter -Disk $disk -Values $values
         }
-        if ($values.Count -eq 0) { continue }
-        # SilentlyContinue: a fixed drive with no matching partition reports empty disk
-        # details rather than failing the drive.
-        $partition = Get-Partition -DriveLetter $letter.Substring(0, 1) -ErrorAction SilentlyContinue | Select-Object -First 1
-        # SilentlyContinue: a partition number with no matching disk reports empty disk
-        # details rather than failing the drive.
-        $disk = if ($partition) { Get-Disk -Number $partition.DiskNumber -ErrorAction SilentlyContinue }
-        ConvertTo-DriveHealthRecord -DriveLetter $letter -Disk $disk -Values $values
+    }
+    finally {
+        if ($cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
     }
 }
 
@@ -157,12 +197,18 @@ function Invoke-Smartctl {
 
     .PARAMETER Device
         The device to read, such as C: or /dev/sda.
+
+    .PARAMETER TimeoutMilliseconds
+        How long to wait for smartctl before stopping it. The caller passes the time left in
+        the sensor's shared runtime budget, so a hung drive cannot exceed it.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [Parameter(Mandatory = $true)]
-        [string]$Device
+        [string]$Device,
+
+        [int]$TimeoutMilliseconds = 2000
     )
 
     $process = New-Object System.Diagnostics.Process
@@ -172,15 +218,40 @@ function Invoke-Smartctl {
     $process.StartInfo.RedirectStandardOutput = $true
     $process.StartInfo.RedirectStandardError = $true
     try {
-        $null = $process.Start()
+        try {
+            $null = $process.Start()
+        }
+        catch {
+            # smartctl could not be launched. Without a catch, a method exception here does not
+            # stop the function when the caller runs under -ErrorAction SilentlyContinue: the next
+            # statements would run against a process that never started. Throw: a script-terminating
+            # error stops the read under any preference.
+            throw "smartctl could not be started: $($_.Exception.Message)"
+        }
         # Read both streams asynchronously BEFORE waiting so a long table cannot fill the
         # OS pipe buffer and deadlock smartctl before WaitForExit returns.
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(5000)) {
-            $null = $process.Kill()
-            $null = $process.WaitForExit()
-            Write-Error -Message ("smartctl -A {0} timed out after 5 seconds and was stopped" -f $Device)
+        $timedOut = $false
+        if (-not $process.WaitForExit($TimeoutMilliseconds)) {
+            $timedOut = $true
+            try {
+                $null = $process.Kill()
+                # Bound the post-kill wait: a parameterless WaitForExit() could hang until
+                # smartctl's storage IOCTL finishes (the case the timeout exists for). If it is
+                # still alive after 1000 ms, give up and move on rather than block the sensor
+                # past its runtime budget.
+                $null = $process.WaitForExit(1000)
+            }
+            catch [InvalidOperationException] {
+                # On .NET Framework (PowerShell 5.1), Kill() throws when the process exited on its
+                # own between the timeout and this call; .NET Core ignores the race. The process
+                # is already finished, so read its output normally instead of failing the read.
+                $timedOut = $false
+            }
+        }
+        if ($timedOut) {
+            Write-Error -Message ("smartctl -A {0} timed out after {1} ms and was stopped" -f $Device, $TimeoutMilliseconds)
             return
         }
         $text = $stdoutTask.Result
@@ -274,30 +345,62 @@ function Format-DriveHealthError {
 
     .PARAMETER Message
         The failure message; newlines, carriage returns and pipes are replaced with spaces.
+        An empty message is replaced with 'unknown error' so the row is still emitted.
     #>
     param(
         [Parameter(Mandatory)]
+        [AllowEmptyString()]
         [string]$Message
     )
 
+    if (-not $Message) {
+        # A failure with an empty message would otherwise print no row (breaking R-21), so
+        # fall back to a generic text and still report the failure.
+        $Message = 'unknown error'
+    }
     'Drive health could not be read|Sensor error|{0}|||||' -f ($Message -replace '[\r\n|]+', ' ')
 }
 
-$driveErrors = @()
-$drives = @()
-try {
-    # One unreadable drive writes a non-terminating error; it must not hide the readable drives.
-    $drives = @(Get-DriveHealth -Source Smartctl -ErrorAction SilentlyContinue -ErrorVariable driveErrors)
+function Get-DriveHealthStats2Row {
+    <#
+    .SYNOPSIS
+        Runs the drive-health sensor and writes its eight-column rows.
+
+    .DESCRIPTION
+        Runs Get-DriveHealth with -Source Smartctl, then writes one eight-column drive row per
+        drive and one eight-column error row per failure. A failure that stops the whole read
+        writes its one error row and skips the per-drive error rows, then the sensor still
+        exits 0 (R-21).
+    #>
+    $driveErrors = @()
+    $drives = @()
+    try {
+        # One unreadable drive writes a non-terminating error; it must not hide the readable drives.
+        $drives = @(Get-DriveHealth -Source Smartctl -ErrorAction SilentlyContinue -ErrorVariable driveErrors)
+    }
+    catch {
+        # A failure that stops the whole read is a handled error: report its row, then clear the
+        # error variable so the loop below does not repeat the same terminating error once per
+        # call frame (which also wrote a strict-mode error under StrictMode 3).
+        Format-DriveHealthError -Message $_.Exception.Message
+        $driveErrors = @()
+    }
+    foreach ($health in $drives) {
+        Format-DriveHealthRow -Health $health
+    }
+    foreach ($driveError in $driveErrors) {
+        # -ErrorVariable can hold a bare terminating exception (a CmdletInvocationException)
+        # alongside ErrorRecords; only an ErrorRecord has an .Exception property, so read the
+        # message through a safe accessor rather than touching .Exception under StrictMode 3.
+        $message = if ($driveError -is [System.Management.Automation.ErrorRecord]) {
+            $driveError.Exception.Message
+        }
+        else {
+            "$driveError"
+        }
+        Format-DriveHealthError -Message $message
+    }
 }
-catch {
-    # A failure that stops the whole read is a handled error: report its row and continue,
-    # so the sensor still ends with the normal exit 0.
-    Format-DriveHealthError -Message $_.Exception.Message
-}
-foreach ($health in $drives) {
-    Format-DriveHealthRow -Health $health
-}
-foreach ($driveError in $driveErrors) {
-    Format-DriveHealthError -Message $driveError.Exception.Message
-}
+
+Get-DriveHealthStats2Row
 exit 0

@@ -11,6 +11,9 @@ BeforeAll {
     Register-CommandStub -Name Get-CimInstance -Parameter ClassName, Namespace, Filter
     Register-CommandStub -Name Get-Disk -Parameter Number
     Register-CommandStub -Name Get-Partition -Parameter DriveLetter
+    Register-CommandStub -Name New-CimSessionOption -Parameter Protocol
+    Register-CommandStub -Name New-CimSession -Parameter ComputerName, SessionOption, OperationTimeoutSec
+    Register-CommandStub -Name Remove-CimSession -Parameter CimSession
     . (Get-ScriptFunctionDefinition -Path $script:Target.Path)
 
     function New-SmartBuffer {
@@ -32,7 +35,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-CommandStub -Name Get-CimInstance, Get-Disk, Get-Partition
+    Remove-CommandStub -Name Get-CimInstance, Get-Disk, Get-Partition, New-CimSessionOption, New-CimSession, Remove-CimSession
 }
 
 Describe 'ConvertFrom-SmartVendorSpecific' {
@@ -92,6 +95,17 @@ Describe 'Get-DriveHealth -Source Wmi' {
     It 'returns objects only for listed bus types with SMART data' {
         @(Get-DriveHealth | ForEach-Object SerialNumber) | Should -Be @('SN-A', 'SN-B')
     }
+
+    It 'skips a disk whose Path has fewer than three # segments instead of throwing under StrictMode 3' {
+        Mock Get-Disk {
+            [pscustomobject]@{ FriendlyName = 'Short'; SerialNumber = 'SN-S'; BusType = 'SATA'; FirmwareVersion = '1'; Path = '\\?\short#x' }
+            [pscustomobject]@{ FriendlyName = 'Ok'; SerialNumber = 'SN-O'; BusType = 'SATA'; FirmwareVersion = '1'; Path = '\\?\scsi#disk#inst#{g}' }
+        }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSStorageDriver_FailurePredictData' } {
+            [pscustomobject]@{ InstanceName = 'SCSI\Disk\inst_0'; VendorSpecific = (New-SmartBuffer -Values ([ordered]@{ 5 = 100 })) }
+        }
+        @(Get-DriveHealth -Source Wmi | ForEach-Object FriendlyName) | Should -Be @('Ok')
+    }
 }
 
 Describe 'Get-DriveHealth -Source Smartctl' {
@@ -111,6 +125,10 @@ Describe 'Get-DriveHealth -Source Smartctl' {
     }
 
     BeforeEach {
+        Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock New-CimSessionOption { [pscustomobject]@{ Protocol = 'Dcom' } }
+        Mock New-CimSession { [pscustomobject]@{ Id = 1; ComputerName = 'localhost' } }
+        Mock Remove-CimSession { }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
@@ -140,41 +158,85 @@ Describe 'Get-DriveHealth -Source Smartctl' {
         $d.ReportedUncorrectableErrors | Should -BeNullOrEmpty
         Should -Invoke Get-Partition -Times 2 -Exactly
     }
+
+    It 'throws one clear error up front when smartctl is not on PATH' {
+        Mock Get-Command { } -ParameterFilter { $Name -eq 'smartctl' }
+        { Get-DriveHealth -Source Smartctl -ErrorAction SilentlyContinue } | Should -Throw '*smartctl.exe was not found on PATH*'
+        Should -Invoke Get-CimInstance -Times 0 -Exactly
+        Should -Invoke Invoke-Smartctl -Times 0 -Exactly
+    }
+
+    It 'reports empty disk columns when no partition matches a fixed drive' {
+        Mock Get-Partition { }
+        $result = @(Get-DriveHealth -Source Smartctl)
+        $c = $result | Where-Object DriveLetter -eq 'C:' | Select-Object -First 1
+        @($c.FriendlyName, $c.SerialNumber, $c.BusType, $c.FirmwareVersion) | Should -BeNullOrEmpty
+        @($c.ReallocatedSectorsCount, $c.ReportedUncorrectableErrors, $c.CommandTimeout, $c.CurrentPendingSectorCount, $c.UncorrectableSectorCount) |
+            Should -Be @(100, 99, 98, 97, 96)
+    }
 }
 
 Describe 'Invoke-Smartctl' {
+    BeforeAll {
+        # A CodeMethod backed by a real static .NET method reproduces the .NET Framework Kill()
+        # race faithfully: Kill() throws InvalidOperationException, which PowerShell wraps as
+        # MethodInvocationException, and the sensor's catch [InvalidOperationException] catches it.
+        # A ScriptMethod cannot reproduce this (its throw is wrapped a level deeper).
+        if (-not ('SmartctlProcessFake' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Management.Automation;
+
+public static class SmartctlProcessFake {
+    public static bool KillThrows = false;
+    public static int KillCalls = 0;
+    public static bool StartThrows = false;
+    public static int StartCalls = 0;
+    public static object Start(PSObject self) {
+        StartCalls++;
+        if (StartThrows) {
+            throw new System.ComponentModel.Win32Exception("The system cannot find the file specified");
+        }
+        return true;
+    }
+    public static object Kill(PSObject self) {
+        KillCalls++;
+        if (KillThrows) {
+            throw new InvalidOperationException("no process is associated with this object");
+        }
+        return null;
+    }
+}
+'@
+        }
+    }
+
     BeforeEach {
         $script:smartctlLines = @()
         $script:smartctlExitCode = 0
         $script:smartctlExited = $true
-        $script:smartctlKilled = $false
-        $script:smartctlStartThrows = $false
         $script:smartctlDisposed = $false
         $script:smartctlCalls = @()
+        $script:lastSmartctlProcess = $null
+        [SmartctlProcessFake]::KillThrows = $false
+        [SmartctlProcessFake]::KillCalls = 0
+        [SmartctlProcessFake]::StartThrows = $false
+        [SmartctlProcessFake]::StartCalls = 0
         Mock New-Object {
             $process = [pscustomobject]@{}
-            $process | Add-Member -MemberType ScriptProperty -Name StartInfo -Value {
-                [pscustomobject]@{
+            # StartInfo is one NoteProperty object so the FileName and Arguments the sensor sets
+            # stay on it and can be asserted (a ScriptProperty would rebuild it on every read).
+            $process | Add-Member -MemberType NoteProperty -Name StartInfo -Value ([pscustomobject]@{
                     FileName = ''; Arguments = ''; UseShellExecute = $false
                     RedirectStandardOutput = $true; RedirectStandardError = $true
-                }
-            }
-            $process | Add-Member -MemberType ScriptMethod -Name Start -Value {
-                $script:smartctlCalls += 'Start'
-                if ($script:smartctlStartThrows) {
-                    throw [System.ComponentModel.Win32Exception]::new('The system cannot find the file specified')
-                }
-                $true
-            }
+                })
+            $process | Add-Member -MemberType CodeMethod -Name Start -Value ([SmartctlProcessFake].GetMethod('Start'))
             $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
                 param([int]$Milliseconds = -1)
                 $script:smartctlCalls += 'WaitForExit'
                 $script:smartctlExited
             }
-            $process | Add-Member -MemberType ScriptMethod -Name Kill -Value {
-                $script:smartctlCalls += 'Kill'
-                $script:smartctlKilled = $true
-            }
+            $process | Add-Member -MemberType CodeMethod -Name Kill -Value ([SmartctlProcessFake].GetMethod('Kill'))
             $process | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
                 $script:smartctlCalls += 'Dispose'
                 $script:smartctlDisposed = $true
@@ -196,6 +258,7 @@ Describe 'Invoke-Smartctl' {
                 }
                 $se
             }
+            $script:lastSmartctlProcess = $process
             $process
         } -ParameterFilter { $TypeName -eq 'System.Diagnostics.Process' }
     }
@@ -238,8 +301,8 @@ Describe 'Invoke-Smartctl' {
         $script:smartctlExited = $false
         $result = Invoke-Smartctl -Device 'D:' -ErrorVariable err -ErrorAction SilentlyContinue
         $result | Should -BeNullOrEmpty
-        $script:smartctlKilled | Should -BeTrue
-        "$err" | Should -Match 'smartctl -A D: timed out after 5 seconds and was stopped'
+        [SmartctlProcessFake]::KillCalls | Should -Be 1
+        "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and was stopped'
     }
 
     It 'starts reading both streams before it waits for the process' {
@@ -247,14 +310,34 @@ Describe 'Invoke-Smartctl' {
         $null = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
         $stdoutIndex = [array]::IndexOf($script:smartctlCalls, 'StdOut.ReadToEndAsync')
         $waitIndex = [array]::IndexOf($script:smartctlCalls, 'WaitForExit')
-        $stdoutIndex | Should -BeGreaterThan 0
+        $stdoutIndex | Should -BeGreaterOrEqual 0
         $stdoutIndex | Should -BeLessThan $waitIndex
     }
 
     It 'disposes the process and still lets a Start failure reach the caller' {
-        $script:smartctlStartThrows = $true
+        [SmartctlProcessFake]::StartThrows = $true
         { Invoke-Smartctl -Device 'C:' } | Should -Throw
         $script:smartctlDisposed | Should -BeTrue
+    }
+
+    It 'stops after a failed Start under SilentlyContinue, as the sensor body calls it' {
+        # The same call shape as the body (Get-DriveHealth -ErrorAction SilentlyContinue). A .NET
+        # method exception does not stop a function under that preference, so Invoke-Smartctl must
+        # throw explicitly: exactly one row, and no process method runs after the failed Start.
+        Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock New-CimSessionOption { [pscustomobject]@{ Protocol = 'Dcom' } }
+        Mock New-CimSession { [pscustomobject]@{ Id = 1 } }
+        Mock Remove-CimSession { }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+            [pscustomobject]@{ DeviceID = 'C:' }
+            [pscustomobject]@{ DeviceID = 'D:' }
+        }
+        [SmartctlProcessFake]::StartThrows = $true
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|smartctl could not be started: '
+        [SmartctlProcessFake]::StartCalls | Should -Be 1
+        $script:smartctlCalls | Should -Be @('Dispose')
     }
 
     It 'keeps an interior blank line from the output' {
@@ -265,6 +348,27 @@ Describe 'Invoke-Smartctl' {
         $result[0] | Should -Be 'ID# ATTRIBUTE_NAME'
         $result[1] | Should -Be ''
         $result[2] | Should -Be '  5 Reallocated_Sector_Ct'
+    }
+
+    It 'launches smartctl with the -A argument for the device' {
+        $script:smartctlLines = @('attribute table')
+        $script:smartctlExitCode = 0
+        $null = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
+        $script:lastSmartctlProcess.StartInfo.FileName | Should -Be 'smartctl'
+        $script:lastSmartctlProcess.StartInfo.Arguments | Should -Be '-A C:'
+    }
+
+    It 'reads the output when the process exits between the timeout and the kill' {
+        $script:smartctlLines = @('attribute table')
+        $script:smartctlExitCode = 0
+        $script:smartctlExited = $false
+        [SmartctlProcessFake]::KillThrows = $true
+        $result = @(Invoke-Smartctl -Device 'C:' -TimeoutMilliseconds 2000 -ErrorVariable err -ErrorAction SilentlyContinue)
+        $result | Should -Be @('attribute table')
+        # -ErrorVariable still records the caught Kill exception; what matters is that no
+        # timeout or failure error was written for the read.
+        "$err" | Should -Not -Match 'timed out|failed with exit code'
+        [SmartctlProcessFake]::KillCalls | Should -Be 1
     }
 }
 
@@ -308,6 +412,57 @@ Describe 'Format-DriveHealthError' {
         Format-DriveHealthError -Message "boom`n|pipe" |
             Should -Be 'Drive health could not be read|Sensor error|boom pipe|||||'
     }
+
+    It 'emits a row with a fallback message when the message is empty' {
+        Format-DriveHealthError -Message '' |
+            Should -Be 'Drive health could not be read|Sensor error|unknown error|||||'
+    }
+}
+
+Describe 'Get-DriveHealthStats2Row' {
+    It 'writes exactly one row when smartctl is not installed' {
+        Mock Get-Command { } -ParameterFilter { $Name -eq 'smartctl' }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|smartctl.exe was not found on PATH'
+    }
+
+    It 'writes exactly one row when the whole read fails' {
+        Mock Get-DriveHealth { throw 'whole read failed' }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|whole read failed\|'
+    }
+
+    It 'writes the drive rows then one error row per per-drive failure' {
+        Mock Get-DriveHealth {
+            Write-Error 'drive D: could not be read'
+            [pscustomobject]@{
+                DriveLetter                 = 'C:'
+                FriendlyName                = 'Disk0'
+                SerialNumber                = 'S0'
+                ReallocatedSectorsCount     = 100
+                ReportedUncorrectableErrors = 99
+                CommandTimeout              = 98
+                CurrentPendingSectorCount   = 97
+                UncorrectableSectorCount    = 96
+            }
+        }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 2
+        $result[0] | Should -Be 'C:|Disk0|S0|100|99|98|97|96'
+        $result[1] | Should -Match '^Drive health could not be read\|Sensor error\|drive D: could not be read\|'
+    }
+
+    It 'writes exactly one row when a per-drive failure precedes a whole-read failure' {
+        Mock Get-DriveHealth {
+            Write-Error 'drive D: could not be read'
+            throw 'whole read failed'
+        }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|whole read failed\|'
+    }
 }
 
 Describe 'Get-DriveHealthStats2-Sensor.ps1' {
@@ -345,11 +500,27 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
         $func.Count | Should -Be 1
         $text = $func[0].Extent.Text
         $text | Should -Match "'smartctl'"
-        $text | Should -Match '-A'
+        $text | Should -Match 'Arguments = "-A \$Device"'
         $text | Should -Match '\$Device'
-        $text | Should -Match 'WaitForExit\(5000\)'
+        $text | Should -Match 'WaitForExit\(\$TimeoutMilliseconds\)'
         $text | Should -Match 'ReadToEndAsync'
         $text | Should -Match '\.Kill\(\)'
+    }
+
+    It 'wraps every if/switch/loop used as a hashtable value in a subexpression' {
+        $bad = @(
+            foreach ($table in @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $true))) {
+                foreach ($pair in $table.KeyValuePairs) {
+                    $value = $pair.Item2
+                    if ($value -is [System.Management.Automation.Language.IfStatementAst] -or
+                        $value -is [System.Management.Automation.Language.SwitchStatementAst] -or
+                        $value -is [System.Management.Automation.Language.LoopStatementAst]) {
+                        "hashtable key '$($pair.Item1.Extent.Text)' at line $($value.Extent.StartLineNumber) is a bare $($value.GetType().Name); wrap it in `$()"
+                    }
+                }
+            }
+        )
+        $bad | Should -BeNullOrEmpty
     }
 
     It 'uses no Write-Host' {
