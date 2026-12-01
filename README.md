@@ -2,10 +2,8 @@
 
 ## Status
 
-**Initial import - reorganization in progress**
-
-This repository was created from a reorganization of a monolithic PowerShell script collection.
-Scripts are being refactored and improved according to the standards in DEV_ENVIRONMENT.md.
+Past the initial import. M2 (CI, linting and git hooks) is closed; M1 (repo hygiene and test
+foundation) is in progress. Each milestone has an epic that lists its own work.
 
 ## Purpose
 
@@ -13,22 +11,32 @@ PowerShell sensors and packages for Tanium endpoint management platform
 
 ## Current State
 
-- [x] Initial import complete
-- [ ] Refactoring in progress
-- [ ] Documentation being added
-- [ ] Tests being written
+Work is tracked by milestone, one epic per milestone. The roadmap and the ordering rationale are
+in #5.
+
+| Milestone | Epic |
+| --- | --- |
+| M1 repo hygiene and test foundation | #20 |
+| M2 CI, linting and git hooks | #32 (closed) |
+| M3 coding standards | #41 |
+| M4 inventory, retirement and cross-repo migration | #49 |
+| M5 comment-based help | #3 |
+| M6 legacy API modernization | #57 |
+| M7 Pester behavior tests | #62 |
+| M8 package and sensor patterns, Deploy tooling | #63 |
 
 ## Structure
 
 ```
 tanium-powershell/
-  Sensors/       # Read-only data collection scripts
-  Packages/      # State-changing deployment scripts
-  Shared/        # Dual-use scripts
-  Modules/       # PowerShell modules
-  Tests/         # Pester tests
-  docs/          # Documentation
-  Templates/     # Script templates
+  Admin/           # Administrative scripts, grouped by topic
+  Sensors/         # Read-only data collection scripts
+  Packages/        # State-changing deployment packages, with Templates/
+  Deploy-Packages/ # Guides for building Tanium Deploy packages
+  Modules/         # PowerShell modules
+  Tests/           # Pester tests
+  Tools/           # Git hooks, scanners and repository scripts
+  docs/            # Documentation
 ```
 
 ### Retiring scripts
@@ -114,15 +122,15 @@ call: an automated agent must fix the failure instead.
 
 ## Getting Started
 
-See [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) for:
-- Required tools (PowerShell, PSScriptAnalyzer, Pester)
-- VS Code setup
-- Git hooks configuration
-- Development workflow
+1. Install the prerequisites listed above.
+2. Run the suite as described under Running the tests.
+3. Install the optional hooks as described under Git hooks.
+4. Read `DOCUMENTATION_STANDARDS.md` before writing a script; it holds the rules this repository
+   enforces.
 
 ## Contributing
 
-1. Follow the naming conventions in `docs/TANIUM_NAMING_CONVENTION.md`
+1. Follow the naming and structural conventions in `DOCUMENTATION_STANDARDS.md`
 2. Write tests for all new scripts
 3. Add comment-based help to all functions
 4. Run PSScriptAnalyzer before committing
@@ -146,21 +154,14 @@ See [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) for:
 
 ## Documentation
 
-- [DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md) - Development environment setup
-- [docs/MODULE_OPPORTUNITIES.md](./docs/MODULE_OPPORTUNITIES.md) - Module consolidation plans
-- [docs/EXTERNAL_DEPENDENCIES.md](./docs/EXTERNAL_DEPENDENCIES.md) - External dependencies
+- [DOCUMENTATION_STANDARDS.md](./DOCUMENTATION_STANDARDS.md) - required patterns for every script
+- [EXTERNAL_REPOS.txt](./EXTERNAL_REPOS.txt) - external repositories some scripts depend on
+- [ARCHIVED.md](./ARCHIVED.md) - retired scripts, and how to restore one
+- `docs/` - hand-written design notes plus the per-script pages generated from the tree; what
+  becomes of those generated pages is tracked in #23
 
 ## Next Steps
 
-See the `refactoring` branch for ongoing improvements:
-1. Add help documentation to all scripts
-2. Implement WhatIf support for state-changing scripts
-3. Write Pester tests
-4. Consolidate related scripts into modules
-5. Remove VBScript dependencies
-
----
-
-Generated: 2025-10-14 16:43:22
-Baseline: v0.1-baseline
+Every open item is an issue under a milestone epic, listed in the table above. The roadmap, and
+why the milestones are ordered this way, is in #5.
 
