@@ -5,10 +5,12 @@ title: ""
 labels: enhancement
 ---
 
-<!-- Agent hints: set all three before submitting. An agent working this issue uses exactly these settings. -->
-[mode: plan] <!-- plan | direct -->
-[model: sonnet] <!-- fable | opus | sonnet | haiku -->
-[effort: medium] <!-- low | medium | high | xhigh | max -->
+<!--
+Agent hints: set all three before submitting. An agent working this issue uses exactly these settings.
+[mode: plan]
+[model: sonnet]
+[effort: medium]
+-->
 
 ## Summary
 

@@ -5,10 +5,12 @@ title: ""
 labels: chore
 ---
 
-<!-- Agent hints: set all three before submitting. An agent working this issue uses exactly these settings. -->
-[mode: direct] <!-- plan | direct -->
-[model: haiku] <!-- fable | opus | sonnet | haiku -->
-[effort: low] <!-- low | medium | high | xhigh | max -->
+<!--
+Agent hints: set all three before submitting. An agent working this issue uses exactly these settings.
+[mode: direct]
+[model: haiku]
+[effort: low]
+-->
 
 ## Summary
 
