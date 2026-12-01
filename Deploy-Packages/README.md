@@ -87,16 +87,16 @@ if (Test-MsiInstalled -ProductCode '{00AE1248-489D-48B6-805D-714F8F123521}') {
 
 ```powershell
 # Install module
-Install-Module -Name MSI -Scope CurrentUser
-
-# Get MSI properties
-$msiInfo = Get-MSIFileInformation -Path ".\package.msi"
+# The only Gallery release is a prerelease, and PowerShellGet 1.0 on 5.1 cannot install it.
+# Install from PowerShell 7: Install-PSResource MSI -Prerelease
+$props = Get-MSIProperty -LiteralPath ".\package.msi"
+$get = { param($name) ($props | Where-Object { $_.Property -eq $name } | Select-Object -First 1).Value }
 
 # Extract properties
-$ProductCode = $msiInfo.ProductCode      # {GUID}
-$ProductName = $msiInfo.ProductName      # "My Application"
-$ProductVersion = $msiInfo.ProductVersion # "<major.minor.build.revision>"
-$UpgradeCode = $msiInfo.UpgradeCode      # {GUID} - Important!
+$ProductCode = & $get 'ProductCode'        # {GUID}
+$ProductName = & $get 'ProductName'        # "My Application"
+$ProductVersion = & $get 'ProductVersion'  # "<major.minor.build.revision>"
+$UpgradeCode = & $get 'UpgradeCode'        # {GUID} - Important!
 ```
 
 ### Upgrade Code Sanity Check
@@ -104,10 +104,13 @@ $UpgradeCode = $msiInfo.UpgradeCode      # {GUID} - Important!
 If Upgrade Code changes between versions, you're dealing with a different product line:
 
 ```powershell
-$oldMsi = Get-MSIFileInformation -Path "OldVersion.msi"
-$newMsi = Get-MSIFileInformation -Path "NewVersion.msi"
+function Get-MsiPropertyValue {
+    param ([string]$Path, [string]$Name)
+    (Get-MSIProperty -LiteralPath $Path | Where-Object { $_.Property -eq $Name } | Select-Object -First 1).Value
+}
 
-if ($oldMsi.UpgradeCode -ne $newMsi.UpgradeCode) {
+if ((Get-MsiPropertyValue -Path 'OldVersion.msi' -Name 'UpgradeCode') -ne
+    (Get-MsiPropertyValue -Path 'NewVersion.msi' -Name 'UpgradeCode')) {
     # Different product line - uninstall old, install new
     Write-Warning "Upgrade Code changed - requires uninstall then install"
 
