@@ -105,19 +105,18 @@ test stub, and records the removal in `ARCHIVED.md`.
 
 ## Fix parts (inventory)
 
-The four scripts whose Decision is `fix`. Behavior tests for these files belong to #62 after each fix
+The three scripts whose Decision is `fix`. Behavior tests for these files belong to #62 after each fix
 lands.
 
 ### Fix part 1 of 1
 
 [mode: direct] [model: sonnet] [effort: high]
 
-**Title:** Fix the four scripts flagged in the inventory, part 1 of 1
+**Title:** Fix the three scripts flagged in the inventory, part 1 of 1
 
 **Scope:**
 
 - `Admin/Office/Get-TaniumClientPatchListApplicability-Package.ps1`
-- `Packages/Office/TaniumClient.psd1-Package.ps1`
 - `Packages/System/DisableSMBv3Compression.ps1`
 - `Sensors/Get-ComputerInfo.ps1`
 
@@ -128,12 +127,6 @@ lands.
   (enables) so the two stay consistent.
 - `Sensors/Get-ComputerInfo.ps1`: replace the undefined `$system` with `$ComputerSystem` so the sensor
   emits the model string instead of empty output.
-- `Packages/Office/TaniumClient.psd1-Package.ps1`: make the manifest loadable (fix `ModuleToProcess` /
-  `RootModule` and the module path, or document and implement the packaging step that colocates
-  `Modules/TaniumClient.psm1` with the manifest); also add the exported helpers that have no file
-  (`Get-PowerShellType`, `Get-Bitness`, `Test-Command`, `Read-XmlFile`, `Test-XmlFile`, `New-Download`,
-  and the Patch process getters) or trim `FunctionsToExport`. Any helper file added is also listed in
-  `FunctionsToExport`, and any export with no file is removed, so the public API matches the files.
 - `Admin/Office/Get-TaniumClientPatchListApplicability-Package.ps1`: finish the applicability evaluation
   so it emits a result, removing the placeholder logic.
 
@@ -937,7 +930,6 @@ script is handled by the move part and gets its tests in the destination reposit
 - `Packages/Office/Set-TaniumClientSettingCli-Package.ps1`
 - `Packages/Office/Set-TaniumClientVdiSetting-Package.ps1`
 - `Packages/Office/Start-TaniumClient-Package.ps1`
-- `Packages/Office/TaniumClient.psd1-Package.ps1`
 - `Packages/Office/Test-Office64bit-Package.ps1`
 - `Packages/Office/Test-TaniumClientDirectoryAccess-Package.ps1`
 
@@ -1021,6 +1013,24 @@ script is handled by the move part and gets its tests in the destination reposit
 - Tests follow the `Tests/Unit` and `Tests/TestHelpers.psm1` conventions.
 - The full Pester suite passes, including the new tests.
 
+
+## M4 flags: archived-baseline references (issue #30)
+
+Two retire rows carry stale references to the archived Windows-Secure-Host-Baseline repository (and to
+other repositories and modules no script uses). Each got a `# NOTE (M4 inventory, #30)` header line;
+their generated text is left as is because both are retired by the archive parts above. Line ranges
+below are at the commit that added the notes.
+
+- `Packages/General/Generate-InventoryReports-Package.ps1`: header lines 1-4 name the repositories
+  (lines 2-3 list Windows-Secure-Host-Baseline); lines 353-358 and 419 emit baseline text into a
+  generated EXTERNAL_DEPENDENCIES.md that this repository does not contain.
+- `Packages/General/Implement-Reorganization-Package.ps1`: header lines 1-4 name Windows-Secure-Host-Baseline
+  and LidarrPS; `-ExternalReposPath` defaults to `$HOME\repos`; lines 1023-1059 write a stale
+  EXTERNAL_REPOS.txt template that includes a `$ExternalReposPath\Windows-Secure-Host-Baseline` path;
+  line 1084 writes an `Install-Module ActiveDirectory, LidarrPS, AWSPowerShell` hint into a generated README.
+
+Acceptance: when the archive part removes these two files, no references to them remain outside
+`ARCHIVED.md`, `INVENTORY.md` and this file.
 
 ## Move parts (out of this repository)
 
