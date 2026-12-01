@@ -15,16 +15,18 @@
     nothing. One line is written per drive, and no line when no drive reports SMART
     attributes.
 
-    Windows-only: it calls smartctl, Get-Partition, Get-Disk and the Win32_LogicalDisk
-    CIM class, so it does not run on Linux or macOS. Requires smartctl.exe
-    (smartmontools) on PATH, administrator rights, and the Storage module. Runs on
-    Windows PowerShell 5.1 and PowerShell 7.
+    Windows-only: it calls smartctl and the Win32_LogicalDisk, MSFT_Partition and
+    MSFT_Disk CIM classes, so it does not run on Linux or macOS. Requires smartctl.exe
+    (smartmontools) on PATH and administrator rights; it does not need the Storage module.
+    Runs on Windows PowerShell 5.1 and PowerShell 7.
 
     When a drive cannot be read (smartctl cannot open a VHD, a Storage Spaces or RAID
     volume, or some USB enclosures), the other drives are still reported, followed by one
     'Drive health could not be read|Sensor error|<message>|||||' line per failure. A
-    failure that stops the whole read (for example, Win32_LogicalDisk cannot be queried)
-    writes that line once. Every error line has the same eight columns as a drive line.
+    drive reached after the shared smartctl runtime budget is spent is not read and writes
+    one such line with the budget message instead. A failure that stops the whole read
+    (for example, Win32_LogicalDisk cannot be queried) writes that line once. Every error
+    line has the same eight columns as a drive line.
 
     Exit code (R-21): every outcome here is a handled result or a handled error row, so
     the sensor always exits 0. Non-zero is reserved for a sensor that cannot run at all,
@@ -40,19 +42,28 @@
 
 .NOTES
     Windows PowerShell 5.1 or PowerShell 7 on Windows only. Needs smartctl.exe
-    (smartmontools) on PATH, administrator rights, and the Storage module (Get-Partition,
-    Get-Disk). Shaped as an endpoint-management sensor (one pipe-delimited line of eight
+    (smartmontools) on PATH and administrator rights; it reads partition and disk details
+    from the MSFT_Partition and MSFT_Disk CIM classes, so it does not need the Storage
+    module. Shaped as an endpoint-management sensor (one pipe-delimited line of eight
     values per fixed drive). A failure returns
     'Drive health could not be read|Sensor error|<message>|||||' and still exits 0.
 
-    Every external call is bounded (R-18). The Win32_LogicalDisk query and each
-    Get-Partition / Get-Disk call run through CIM with a 2-second operation timeout, and
-    smartctl shares a single 2000 ms runtime budget across all drives. The worst case is
-    2 seconds for the logical-disk query plus 2 seconds for the smartctl budget plus 4
-    seconds per fixed drive (a 2-second Get-Partition and a 2-second Get-Disk), so about
-    8 seconds on a one-drive endpoint and 20 seconds on a four-drive endpoint. On slow
-    storage the sensor can therefore exceed the R-18 1000 ms budget; moving the R-30
-    package-plus-sensor split to its own issue is tracked in #TBD-R30.
+    Every machine call is bounded (R-18). The Win32_LogicalDisk query and the two Storage
+    CIM lookups each run with a 2-second operation timeout, and smartctl shares a single
+    2000 ms runtime budget across all drives, with only smartctl time charged against it.
+    The worst case is the sum of
+
+        2 s   the logical-disk query,
+        2 s   the shared smartctl budget, plus up to 1 s for each process it must stop
+              (at most one), and
+        4 s   per fixed drive (a 2-second partition lookup and a 2-second disk lookup),
+
+    so about 9 seconds on a one-drive endpoint and 21 seconds on a four-drive endpoint.
+    Measured on a Windows PowerShell 5.1 VM: the logical-disk query took about 330 ms,
+    smartctl about 150 ms, and each Storage CIM lookup about 0.5-1.1 s, so a healthy
+    endpoint reads in a few seconds. On slow storage the sensor can exceed the R-18 1000
+    ms budget; moving the R-30 package-plus-sensor split to its own issue is tracked in
+    #159, and a Python port of this sensor is being evaluated in #160.
 
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/FileSystem/Get-DriveHealthStats2-Sensor.ps1, Modules/StorageHealth/Public/Get-DriveHealth.ps1, Modules/StorageHealth/Private/StorageHealthHelpers.ps1.
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with
@@ -72,10 +83,12 @@ function Get-DriveHealth {
         ReallocatedSectorsCount (5), ReportedUncorrectableErrors (187), CommandTimeout (188),
         CurrentPendingSectorCount (197) and UncorrectableSectorCount (198). An attribute the
         disk does not report is $null. A disk with no SMART data gets no object. Read-only.
+        BusType and FirmwareVersion are the raw MSFT_Disk CIM values: BusType is the numeric
+        code (for example 11 for SATA), not the Storage module's enum name.
 
-        -Source Wmi (the default) lists disks with Get-Disk whose BusType is ATA, SATA, RAID,
-        NVMe, USB or SAS, and parses each disk's MSStorageDriver_FailurePredictData instance
-        from root\WMI. DriveLetter is $null on this path.
+        -Source Wmi (the default) lists disks from the MSFT_Disk CIM class whose BusType is
+        ATA, SATA, RAID, NVMe, USB or SAS, and parses each disk's MSStorageDriver_FailurePredictData
+        instance from root\WMI. DriveLetter is $null on this path.
 
         -Source Smartctl runs smartctl -A for each fixed logical disk (Win32_LogicalDisk,
         DriveType 3) and reads the VALUE column of its attribute table. FriendlyName,
@@ -110,8 +123,10 @@ function Get-DriveHealth {
 
     if ($Source -eq 'Wmi') {
         $smartData = @(Get-CimInstance -Namespace 'root\WMI' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)
-        $busTypes = 'ATA', 'SATA', 'RAID', 'NVMe', 'USB', 'SAS'
-        foreach ($disk in @(Get-Disk | Where-Object { $busTypes -contains "$($_.BusType)" })) {
+        # MSFT_Disk.BusType is a raw UInt16 (the Storage module's Get-Disk maps it to an enum
+        # name): ATA=3, USB=7, RAID=8, SAS=10, SATA=11, NVMe=17.
+        $busTypes = 3, 7, 8, 10, 11, 17
+        foreach ($disk in @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Disk -ErrorAction Stop -OperationTimeoutSec 2 | Where-Object { $busTypes -contains [int]$_.BusType })) {
             $pathParts = @("$($disk.Path)" -split '#')
             if ($pathParts.Count -lt 3) { continue }
             $instance = $pathParts[2]
@@ -132,48 +147,53 @@ function Get-DriveHealth {
     # with a terminating throw (which -ErrorAction SilentlyContinue on the caller does not
     # suppress) instead of relying on Process.Start() failing: a .NET method exception does not
     # stop a function that runs under SilentlyContinue, so each later statement would still run.
+    # SilentlyContinue on Get-Command: a missing command writes a non-terminating "not recognized"
+    # error that must not print beside the clear throw below (R-06).
     if (-not (Get-Command -Name smartctl -CommandType Application -ErrorAction SilentlyContinue)) {
         throw 'smartctl.exe was not found on PATH; install smartmontools to read drive health'
     }
     $pattern = '^\s*(\d+)\s+(\w+)\s+(\w+)\s+(\d+)\s+(\d+)\s+([\d-]+)\s+([\w-]+)\s+(\w+)\s+([\w-]+)\s+(\d+)'
-    # Bound every external call (R-18). Get-Partition and Get-Disk run through a DCOM CimSession
-    # with a 2-second operation timeout (DCOM, not WinRM, so it does not need the WinRM service).
-    # smartctl shares one 2000 ms budget across all drives instead of waiting 5 seconds per drive.
-    $cimOption = New-CimSessionOption -Protocol Dcom
-    $cimSession = New-CimSession -ComputerName localhost -SessionOption $cimOption -OperationTimeoutSec 2 -ErrorAction SilentlyContinue
-    $partitionParams = @{ ErrorAction = 'SilentlyContinue' }
-    $diskParams = @{ ErrorAction = 'SilentlyContinue' }
-    if ($cimSession) {
-        $partitionParams.CimSession = $cimSession
-        $diskParams.CimSession = $cimSession
-    }
+    # Bound every machine call (R-18). Partition and disk details come from the
+    # root/Microsoft/Windows/Storage CIM classes (MSFT_Partition, MSFT_Disk), not the Storage
+    # cmdlets, so the Storage module is never autoloaded (its first Get-Partition/Get-Disk call
+    # costs about 6.5 s on Windows PowerShell 5.1). Each lookup carries its own 2-second
+    # operation timeout. smartctl shares one 2000 ms budget across all drives instead of waiting
+    # 5 seconds per drive, and only time spent inside smartctl counts against that budget.
     $smartctlBudgetMs = 2000
-    $smartctlBudget = [System.Diagnostics.Stopwatch]::StartNew()
-    try {
-        foreach ($drive in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop -OperationTimeoutSec 2)) {
-            $letter = "$($drive.DeviceID)"
-            if ($smartctlBudget.ElapsedMilliseconds -ge $smartctlBudgetMs) {
-                Write-Error -Message ("smartctl runtime budget of {0} ms was spent before reading {1}; the drive was not read" -f $smartctlBudgetMs, $letter)
-                continue
-            }
-            $values = @{}
-            foreach ($line in @(Invoke-Smartctl -Device $letter -TimeoutMilliseconds ($smartctlBudgetMs - $smartctlBudget.ElapsedMilliseconds))) {
-                if ("$line" -match $pattern) {
-                    $values[[int]$Matches[1]] = [int]$Matches[4]
-                }
-            }
-            if ($values.Count -eq 0) { continue }
-            # SilentlyContinue: a fixed drive with no matching partition reports empty disk
-            # details rather than failing the drive.
-            $partition = Get-Partition -DriveLetter $letter.Substring(0, 1) @partitionParams | Select-Object -First 1
-            # SilentlyContinue: a partition number with no matching disk reports empty disk
-            # details rather than failing the drive.
-            $disk = if ($partition) { Get-Disk -Number $partition.DiskNumber @diskParams }
-            ConvertTo-DriveHealthRecord -DriveLetter $letter -Disk $disk -Values $values
+    $smartctlElapsed = [long]0
+    foreach ($drive in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop -OperationTimeoutSec 2)) {
+        $letter = "$($drive.DeviceID)"
+        # Compute the remaining smartctl budget ONCE per drive. Only the time measured around
+        # Invoke-Smartctl below spends it; the logical-disk query and the two Storage CIM lookups
+        # are bounded by their own -OperationTimeoutSec and never consume this budget. A
+        # non-positive remaining means the budget is spent: report it and skip the drive without
+        # calling smartctl (a negative timeout would make WaitForExit wait forever).
+        $remaining = $smartctlBudgetMs - $smartctlElapsed
+        if ($remaining -le 0) {
+            Write-Error -Message ("smartctl runtime budget of {0} ms was spent before reading {1}; the drive was not read" -f $smartctlBudgetMs, $letter)
+            continue
         }
-    }
-    finally {
-        if ($cimSession) { Remove-CimSession -CimSession $cimSession -ErrorAction SilentlyContinue }
+        $callWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $values = @{}
+        foreach ($line in @(Invoke-Smartctl -Device $letter -TimeoutMilliseconds $remaining)) {
+            if ("$line" -match $pattern) {
+                $values[[int]$Matches[1]] = [int]$Matches[4]
+            }
+        }
+        $callWatch.Stop()
+        $smartctlElapsed += $callWatch.ElapsedMilliseconds
+        if ($values.Count -eq 0) { continue }
+        # Ignore: a fixed drive with no matching partition (or a Storage provider that will not
+        # answer) reports empty disk details rather than failing the drive, and Ignore keeps the
+        # error out of the caller's -ErrorVariable (SilentlyContinue on an assigned call would
+        # leak it into a spurious error row) (R-06).
+        $partition = Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -Filter "DriveLetter='$($letter.Substring(0, 1))'" -OperationTimeoutSec 2 -ErrorAction Ignore | Select-Object -First 1
+        # Ignore: a partition number with no matching disk reports empty disk details rather than
+        # failing the drive (R-06).
+        $disk = if ($partition) {
+            Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Disk -Filter "Number=$($partition.DiskNumber)" -OperationTimeoutSec 2 -ErrorAction Ignore
+        }
+        ConvertTo-DriveHealthRecord -DriveLetter $letter -Disk $disk -Values $values
     }
 }
 
@@ -235,19 +255,21 @@ function Invoke-Smartctl {
         $timedOut = $false
         if (-not $process.WaitForExit($TimeoutMilliseconds)) {
             $timedOut = $true
-            try {
-                $null = $process.Kill()
-                # Bound the post-kill wait: a parameterless WaitForExit() could hang until
+            if ($process.HasExited) {
+                # The process exited on its own between the timeout and this check. Read its output
+                # normally instead of failing the read (the .NET Framework Kill() race).
+                $timedOut = $false
+            }
+            else {
+                # Ignore: Stop-Process on a process that exited mid-call throws, and Ignore keeps
+                # the error out of the caller's -ErrorVariable. The open $process handle keeps the
+                # PID from being reused while it is stopped (R-06).
+                Stop-Process -Id $process.Id -Force -ErrorAction Ignore
+                # Bound the post-stop wait: a parameterless WaitForExit() could hang until
                 # smartctl's storage IOCTL finishes (the case the timeout exists for). If it is
                 # still alive after 1000 ms, give up and move on rather than block the sensor
                 # past its runtime budget.
                 $null = $process.WaitForExit(1000)
-            }
-            catch [InvalidOperationException] {
-                # On .NET Framework (PowerShell 5.1), Kill() throws when the process exited on its
-                # own between the timeout and this call; .NET Core ignores the race. The process
-                # is already finished, so read its output normally instead of failing the read.
-                $timedOut = $false
             }
         }
         if ($timedOut) {

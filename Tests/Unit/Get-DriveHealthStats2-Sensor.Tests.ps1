@@ -8,12 +8,7 @@ BeforeAll {
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestHelpers.psm1') -Force
     $script:Target = Resolve-ScriptUnderTest -Name $PSCommandPath
     if ($script:Target.Status -ne 'Found') { throw $script:Target.Message }
-    Register-CommandStub -Name Get-CimInstance -Parameter ClassName, Namespace, Filter
-    Register-CommandStub -Name Get-Disk -Parameter Number
-    Register-CommandStub -Name Get-Partition -Parameter DriveLetter
-    Register-CommandStub -Name New-CimSessionOption -Parameter Protocol
-    Register-CommandStub -Name New-CimSession -Parameter ComputerName, SessionOption, OperationTimeoutSec
-    Register-CommandStub -Name Remove-CimSession -Parameter CimSession
+    Register-CommandStub -Name Get-CimInstance -Parameter ClassName, Namespace, Filter, OperationTimeoutSec
     . (Get-ScriptFunctionDefinition -Path $script:Target.Path)
 
     function New-SmartBuffer {
@@ -35,7 +30,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-CommandStub -Name Get-CimInstance, Get-Disk, Get-Partition, New-CimSessionOption, New-CimSession, Remove-CimSession
+    Remove-CommandStub -Name Get-CimInstance
 }
 
 Describe 'ConvertFrom-SmartVendorSpecific' {
@@ -64,11 +59,11 @@ Describe 'ConvertFrom-SmartVendorSpecific' {
 
 Describe 'Get-DriveHealth -Source Wmi' {
     BeforeEach {
-        Mock Get-Disk {
-            [pscustomobject]@{ FriendlyName = 'Disk A'; SerialNumber = 'SN-A'; BusType = 'SATA'; FirmwareVersion = '1.0'; Path = '\\?\scsi#disk&ven_a#4&aaa&0&000000#{53f56307}' }
-            [pscustomobject]@{ FriendlyName = 'Disk B'; SerialNumber = 'SN-B'; BusType = 'NVMe'; FirmwareVersion = '2.0'; Path = '\\?\scsi#disk&ven_b#4&bbb&0&000100#{53f56307}' }
-            [pscustomobject]@{ FriendlyName = 'Disk C'; SerialNumber = 'SN-C'; BusType = 'SATA'; FirmwareVersion = '3.0'; Path = '\\?\scsi#disk&ven_c#4&ccc&0&000200#{53f56307}' }
-            [pscustomobject]@{ FriendlyName = 'Virtual'; SerialNumber = 'SN-V'; BusType = 'File Backed Virtual'; FirmwareVersion = '0'; Path = '\\?\scsi#disk&ven_v#4&vvv&0&000300#{53f56307}' }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
+            [pscustomobject]@{ FriendlyName = 'Disk A'; SerialNumber = 'SN-A'; BusType = 11; FirmwareVersion = '1.0'; Path = '\\?\scsi#disk&ven_a#4&aaa&0&000000#{53f56307}' }
+            [pscustomobject]@{ FriendlyName = 'Disk B'; SerialNumber = 'SN-B'; BusType = 17; FirmwareVersion = '2.0'; Path = '\\?\scsi#disk&ven_b#4&bbb&0&000100#{53f56307}' }
+            [pscustomobject]@{ FriendlyName = 'Disk C'; SerialNumber = 'SN-C'; BusType = 11; FirmwareVersion = '3.0'; Path = '\\?\scsi#disk&ven_c#4&ccc&0&000200#{53f56307}' }
+            [pscustomobject]@{ FriendlyName = 'Virtual'; SerialNumber = 'SN-V'; BusType = 15; FirmwareVersion = '0'; Path = '\\?\scsi#disk&ven_v#4&vvv&0&000300#{53f56307}' }
         }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSStorageDriver_FailurePredictData' } {
             [pscustomobject]@{ InstanceName = 'SCSI\Disk&Ven_A\4&aaa&0&000000_0'; VendorSpecific = (New-SmartBuffer -Values ([ordered]@{ 5 = 100; 9 = 50; 187 = 99; 188 = 98; 197 = 97; 198 = 96 })) }
@@ -81,7 +76,7 @@ Describe 'Get-DriveHealth -Source Wmi' {
         $a = @(Get-DriveHealth) | Where-Object SerialNumber -eq 'SN-A'
         @($a.ReallocatedSectorsCount, $a.ReportedUncorrectableErrors, $a.CommandTimeout, $a.CurrentPendingSectorCount, $a.UncorrectableSectorCount) |
             Should -Be @(100, 99, 98, 97, 96)
-        @($a.FriendlyName, $a.BusType, $a.FirmwareVersion) | Should -Be @('Disk A', 'SATA', '1.0')
+        @($a.FriendlyName, $a.BusType, $a.FirmwareVersion) | Should -Be @('Disk A', 11, '1.0')
         $a.DriveLetter | Should -BeNullOrEmpty
     }
 
@@ -97,9 +92,9 @@ Describe 'Get-DriveHealth -Source Wmi' {
     }
 
     It 'skips a disk whose Path has fewer than three # segments instead of throwing under StrictMode 3' {
-        Mock Get-Disk {
-            [pscustomobject]@{ FriendlyName = 'Short'; SerialNumber = 'SN-S'; BusType = 'SATA'; FirmwareVersion = '1'; Path = '\\?\short#x' }
-            [pscustomobject]@{ FriendlyName = 'Ok'; SerialNumber = 'SN-O'; BusType = 'SATA'; FirmwareVersion = '1'; Path = '\\?\scsi#disk#inst#{g}' }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
+            [pscustomobject]@{ FriendlyName = 'Short'; SerialNumber = 'SN-S'; BusType = 11; FirmwareVersion = '1'; Path = '\\?\short#x' }
+            [pscustomobject]@{ FriendlyName = 'Ok'; SerialNumber = 'SN-O'; BusType = 11; FirmwareVersion = '1'; Path = '\\?\scsi#disk#inst#{g}' }
         }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSStorageDriver_FailurePredictData' } {
             [pscustomobject]@{ InstanceName = 'SCSI\Disk\inst_0'; VendorSpecific = (New-SmartBuffer -Values ([ordered]@{ 5 = 100 })) }
@@ -126,19 +121,24 @@ Describe 'Get-DriveHealth -Source Smartctl' {
 
     BeforeEach {
         Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
-        Mock New-CimSessionOption { [pscustomobject]@{ Protocol = 'Dcom' } }
-        Mock New-CimSession { [pscustomobject]@{ Id = 1; ComputerName = 'localhost' } }
-        Mock Remove-CimSession { }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
             [pscustomobject]@{ DeviceID = 'E:' }
         }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } {
+            # Filter is "DriveLetter='C'" (one letter in single quotes).
+            $letter = $Filter -replace "^DriveLetter='(.)'$", '$1'
+            [pscustomobject]@{ DiskNumber = [int][char]$letter - [int][char]'C' }
+        }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
+            # Filter is "Number=<n>".
+            $number = [int]($Filter -replace '^Number=', '')
+            [pscustomobject]@{ FriendlyName = "Disk $number"; SerialNumber = "SN-$number"; BusType = 11; FirmwareVersion = '1.0' }
+        }
         Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'C:' } { $smartctlC }
         Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'D:' } { $smartctlD }
         Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'E:' } { 'Read SMART Data failed' }
-        Mock Get-Partition { [pscustomobject]@{ DiskNumber = [int][char]"$DriveLetter" - [int][char]'C' } }
-        Mock Get-Disk { [pscustomobject]@{ FriendlyName = "Disk $Number"; SerialNumber = "SN-$Number"; BusType = 'SATA'; FirmwareVersion = '1.0' } }
     }
 
     It 'reports every fixed drive with attributes, not only the last one' {
@@ -156,7 +156,7 @@ Describe 'Get-DriveHealth -Source Smartctl' {
         $d = $result[1]
         @($d.ReallocatedSectorsCount, $d.SerialNumber) | Should -Be @(90, 'SN-1')
         $d.ReportedUncorrectableErrors | Should -BeNullOrEmpty
-        Should -Invoke Get-Partition -Times 2 -Exactly
+        Should -Invoke Get-CimInstance -Times 2 -Exactly -ParameterFilter { $ClassName -eq 'MSFT_Partition' }
     }
 
     It 'throws one clear error up front when smartctl is not on PATH' {
@@ -167,29 +167,76 @@ Describe 'Get-DriveHealth -Source Smartctl' {
     }
 
     It 'reports empty disk columns when no partition matches a fixed drive' {
-        Mock Get-Partition { }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } { }
         $result = @(Get-DriveHealth -Source Smartctl)
         $c = $result | Where-Object DriveLetter -eq 'C:' | Select-Object -First 1
         @($c.FriendlyName, $c.SerialNumber, $c.BusType, $c.FirmwareVersion) | Should -BeNullOrEmpty
         @($c.ReallocatedSectorsCount, $c.ReportedUncorrectableErrors, $c.CommandTimeout, $c.CurrentPendingSectorCount, $c.UncorrectableSectorCount) |
             Should -Be @(100, 99, 98, 97, 96)
     }
+
+    It 'bounds every CIM lookup with a 2-second operation timeout and the Storage namespace' {
+        $null = @(Get-DriveHealth -Source Smartctl)
+        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter {
+            $ClassName -eq 'Win32_LogicalDisk' -and $Filter -eq 'DriveType=3' -and $OperationTimeoutSec -eq 2
+        }
+        Should -Invoke Get-CimInstance -Times 2 -Exactly -ParameterFilter {
+            $ClassName -eq 'MSFT_Partition' -and $Namespace -eq 'root/Microsoft/Windows/Storage' -and $OperationTimeoutSec -eq 2 -and $Filter -like "DriveLetter='*'"
+        }
+        Should -Invoke Get-CimInstance -Times 2 -Exactly -ParameterFilter {
+            $ClassName -eq 'MSFT_Disk' -and $Namespace -eq 'root/Microsoft/Windows/Storage' -and $OperationTimeoutSec -eq 2 -and $Filter -like 'Number=*'
+        }
+    }
+
+    It 'does not charge CIM time against the smartctl budget' {
+        # Four drives with a slow partition lookup: if the partition time were charged against
+        # the 2000 ms smartctl budget (the round-2 N1 defect) the fourth drive would be dropped.
+        # The budget counts only smartctl time, so every drive still gets a row.
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+            [pscustomobject]@{ DeviceID = 'C:' }
+            [pscustomobject]@{ DeviceID = 'D:' }
+            [pscustomobject]@{ DeviceID = 'E:' }
+            [pscustomobject]@{ DeviceID = 'F:' }
+        }
+        Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'E:' } { $smartctlC }
+        Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'F:' } { $smartctlC }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } {
+            Start-Sleep -Milliseconds 700
+            [pscustomobject]@{ DiskNumber = 0 }
+        }
+        $result = @(Get-DriveHealth -Source Smartctl)
+        @($result.DriveLetter) | Should -Be @('C:', 'D:', 'E:', 'F:')
+        Should -Invoke Invoke-Smartctl -Times 4 -Exactly
+    }
+
+    It 'skips a drive reached after the smartctl budget is spent without calling smartctl' {
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+            [pscustomobject]@{ DeviceID = 'C:' }
+            [pscustomobject]@{ DeviceID = 'D:' }
+        }
+        Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'C:' } {
+            Start-Sleep -Milliseconds 2100
+            $smartctlC
+        }
+        $result = @(Get-DriveHealth -Source Smartctl -ErrorVariable budgetErr -ErrorAction SilentlyContinue)
+        @($result.DriveLetter) | Should -Be @('C:')
+        "$budgetErr" | Should -Match 'smartctl runtime budget of 2000 ms was spent before reading D:'
+        Should -Invoke Invoke-Smartctl -Times 1 -Exactly
+    }
 }
 
 Describe 'Invoke-Smartctl' {
     BeforeAll {
-        # A CodeMethod backed by a real static .NET method reproduces the .NET Framework Kill()
-        # race faithfully: Kill() throws InvalidOperationException, which PowerShell wraps as
-        # MethodInvocationException, and the sensor's catch [InvalidOperationException] catches it.
-        # A ScriptMethod cannot reproduce this (its throw is wrapped a level deeper).
+        # A CodeMethod backed by a real static .NET method reproduces the .NET Framework Start
+        # failure faithfully: Start throws a Win32Exception, which PowerShell wraps as a
+        # MethodInvocationException. A ScriptMethod cannot reproduce this (its throw is wrapped a
+        # level deeper).
         if (-not ('SmartctlProcessFake' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
 using System.Management.Automation;
 
 public static class SmartctlProcessFake {
-    public static bool KillThrows = false;
-    public static int KillCalls = 0;
     public static bool StartThrows = false;
     public static int StartCalls = 0;
     public static object Start(PSObject self) {
@@ -198,13 +245,6 @@ public static class SmartctlProcessFake {
             throw new System.ComponentModel.Win32Exception("The system cannot find the file specified");
         }
         return true;
-    }
-    public static object Kill(PSObject self) {
-        KillCalls++;
-        if (KillThrows) {
-            throw new InvalidOperationException("no process is associated with this object");
-        }
-        return null;
     }
 }
 '@
@@ -215,15 +255,16 @@ public static class SmartctlProcessFake {
         $script:smartctlLines = @()
         $script:smartctlExitCode = 0
         $script:smartctlExited = $true
+        $script:smartctlHasExited = $true
         $script:smartctlDisposed = $false
         $script:smartctlCalls = @()
         $script:lastSmartctlProcess = $null
-        [SmartctlProcessFake]::KillThrows = $false
-        [SmartctlProcessFake]::KillCalls = 0
         [SmartctlProcessFake]::StartThrows = $false
         [SmartctlProcessFake]::StartCalls = 0
+        Mock Stop-Process { }
         Mock New-Object {
             $process = [pscustomobject]@{}
+            $process | Add-Member -MemberType NoteProperty -Name Id -Value 12345
             # StartInfo is one NoteProperty object so the FileName and Arguments the sensor sets
             # stay on it and can be asserted (a ScriptProperty would rebuild it on every read).
             $process | Add-Member -MemberType NoteProperty -Name StartInfo -Value ([pscustomobject]@{
@@ -236,7 +277,7 @@ public static class SmartctlProcessFake {
                 $script:smartctlCalls += 'WaitForExit'
                 $script:smartctlExited
             }
-            $process | Add-Member -MemberType CodeMethod -Name Kill -Value ([SmartctlProcessFake].GetMethod('Kill'))
+            $process | Add-Member -MemberType ScriptProperty -Name HasExited -Value { $script:smartctlHasExited }
             $process | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
                 $script:smartctlCalls += 'Dispose'
                 $script:smartctlDisposed = $true
@@ -299,9 +340,10 @@ public static class SmartctlProcessFake {
 
     It 'stops smartctl and writes an error when it outlives the wait' {
         $script:smartctlExited = $false
+        $script:smartctlHasExited = $false
         $result = Invoke-Smartctl -Device 'D:' -ErrorVariable err -ErrorAction SilentlyContinue
         $result | Should -BeNullOrEmpty
-        [SmartctlProcessFake]::KillCalls | Should -Be 1
+        Should -Invoke Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -eq 12345 -and $Force }
         "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and was stopped'
     }
 
@@ -325,9 +367,6 @@ public static class SmartctlProcessFake {
         # method exception does not stop a function under that preference, so Invoke-Smartctl must
         # throw explicitly: exactly one row, and no process method runs after the failed Start.
         Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
-        Mock New-CimSessionOption { [pscustomobject]@{ Protocol = 'Dcom' } }
-        Mock New-CimSession { [pscustomobject]@{ Id = 1 } }
-        Mock Remove-CimSession { }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
@@ -358,17 +397,15 @@ public static class SmartctlProcessFake {
         $script:lastSmartctlProcess.StartInfo.Arguments | Should -Be '-A C:'
     }
 
-    It 'reads the output when the process exits between the timeout and the kill' {
+    It 'reads the output when the process exits between the timeout and the stop' {
         $script:smartctlLines = @('attribute table')
         $script:smartctlExitCode = 0
-        $script:smartctlExited = $false
-        [SmartctlProcessFake]::KillThrows = $true
+        $script:smartctlExited = $false      # WaitForExit reports a timeout
+        $script:smartctlHasExited = $true    # but the process has since exited on its own
         $result = @(Invoke-Smartctl -Device 'C:' -TimeoutMilliseconds 2000 -ErrorVariable err -ErrorAction SilentlyContinue)
         $result | Should -Be @('attribute table')
-        # -ErrorVariable still records the caught Kill exception; what matters is that no
-        # timeout or failure error was written for the read.
-        "$err" | Should -Not -Match 'timed out|failed with exit code'
-        [SmartctlProcessFake]::KillCalls | Should -Be 1
+        $err | Should -BeNullOrEmpty
+        Should -Invoke Stop-Process -Times 0 -Exactly
     }
 }
 
@@ -490,6 +527,18 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
         $exit[0].Pipeline.Extent.Text | Should -Be '0'
     }
 
+    It 'calls Get-DriveHealthStats2Row and then exits 0 as its last two statements' {
+        $topLevel = @($script:Ast.EndBlock.Statements | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
+        $topLevel.Count | Should -Be 3
+        $rowCall = $topLevel[1]
+        $rowCall | Should -BeOfType [System.Management.Automation.Language.PipelineAst]
+        @($rowCall.PipelineElements |
+            Where-Object { $_ -is [System.Management.Automation.Language.CommandAst] } |
+            ForEach-Object { $_.GetCommandName() }) | Should -Contain 'Get-DriveHealthStats2Row'
+        $topLevel[2] | Should -BeOfType [System.Management.Automation.Language.ExitStatementAst]
+        $topLevel[2].Pipeline.Extent.Text | Should -Be '0'
+    }
+
     It 'names the pinned provenance source and the inlined functions in .NOTES' {
         $script:Ast.Extent.Text | Should -Match 'Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033'
         $script:Ast.Extent.Text | Should -Match 'Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific'
@@ -504,7 +553,8 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
         $text | Should -Match '\$Device'
         $text | Should -Match 'WaitForExit\(\$TimeoutMilliseconds\)'
         $text | Should -Match 'ReadToEndAsync'
-        $text | Should -Match '\.Kill\(\)'
+        $text | Should -Match 'HasExited'
+        $text | Should -Match 'Stop-Process'
     }
 
     It 'wraps every if/switch/loop used as a hashtable value in a subexpression' {
