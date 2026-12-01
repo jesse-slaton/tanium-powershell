@@ -50,6 +50,14 @@
     - smartctl shares one 30000 ms (30 s) runtime budget across all drives.
     - every CIM lookup runs with a 10-second operation timeout.
 
+    Runtime: the typical run is a few seconds on a healthy endpoint (see the R-18 history below).
+    Worst case, the single logical-disk query can take its full 10 s CIM operation timeout, the
+    smartctl budget is up to 30 s shared across all drives, and each drive's two Storage CIM
+    lookups (partition and disk) can take up to 10 s each, so a four-drive endpoint where every
+    call times out is about 10 + 30 + 4 * 20 = 120 s, past R-25's roughly 30 s rate-limit
+    threshold. R-25: this package is meant to run on a daily Tanium schedule, so the R-25 registry
+    rate limiter is not added here; the schedule itself bounds how often the work runs.
+
     Exit codes (R-27 does not apply; this is a platform package): 0 when the artifact was written,
     even if it holds error rows (the sensor reports those). Non-zero only when the artifact could
     not be written (no Tanium Client directory, or a write failure), with the reason on the error
@@ -77,7 +85,10 @@
     resolved full path is passed to Invoke-Smartctl. The CIM operation timeout and the shared
     smartctl budget are Get-DriveHealth parameters (defaults 10 s and 30 s) rather than literals,
     so the package uses package-sized limits and a test can pass a small budget. The whole-read
-    body writes rows to the artifact file instead of the sensor's success stream.
+    body writes rows to the artifact file instead of the sensor's success stream. The rows are
+    written UTF-8 with a BOM instead of ASCII, so a non-ASCII friendly name or serial survives (the
+    sensor's ReadAllLines honors the BOM). Format-DriveHealthRow replaces '|', CR and LF in every
+    data field with a space, the same way Format-DriveHealthError already did.
 
     The R-18 history this split retires, kept here for context. The old all-in-one sensor measured
     on a Windows PowerShell 5.1 VM: the logical-disk query took about 330 ms, smartctl about
@@ -420,8 +431,10 @@ function Invoke-Smartctl {
             else {
                 # Ignore: Stop-Process on a process that exited mid-call throws, and Ignore keeps
                 # the error out of the caller's -ErrorVariable. The open $process handle keeps the
-                # PID from being reused while it is stopped (R-06).
-                Stop-Process -Id $process.Id -Force -ErrorAction Ignore
+                # PID from being reused while it is stopped (R-06). -WhatIf:$false -Confirm:$false:
+                # stopping our own timed-out child is cleanup, not a change, so a -WhatIf run must
+                # still stop it.
+                Stop-Process -Id $process.Id -Force -ErrorAction Ignore -WhatIf:$false -Confirm:$false
                 # Bound the post-stop wait: a parameterless WaitForExit() could hang until
                 # smartctl's storage IOCTL finishes (the case the timeout exists for). If it is
                 # still alive after 1000 ms, give up and move on rather than block the package
@@ -520,6 +533,11 @@ function Format-DriveHealthRow {
     .SYNOPSIS
         Formats one drive-health record as its eight-column sensor line.
 
+    .DESCRIPTION
+        Replaces '|', carriage returns and line feeds in every data field with a space, the same
+        way Format-DriveHealthError does, so one drive with a pipe in its model or serial string
+        cannot corrupt the row contract (a declared difference from the pinned source; R-16).
+
     .PARAMETER Health
         The record returned by Get-DriveHealth.
     #>
@@ -528,11 +546,12 @@ function Format-DriveHealthRow {
         [psobject]$Health
     )
 
-    @(
-        $Health.DriveLetter, $Health.FriendlyName, $Health.SerialNumber,
-        $Health.ReallocatedSectorsCount, $Health.ReportedUncorrectableErrors, $Health.CommandTimeout,
-        $Health.CurrentPendingSectorCount, $Health.UncorrectableSectorCount
-    ) -join '|'
+    $fields = @(
+        [string]$Health.DriveLetter, [string]$Health.FriendlyName, [string]$Health.SerialNumber,
+        [string]$Health.ReallocatedSectorsCount, [string]$Health.ReportedUncorrectableErrors, [string]$Health.CommandTimeout,
+        [string]$Health.CurrentPendingSectorCount, [string]$Health.UncorrectableSectorCount
+    ) -replace '[\r\n|]+', ' '
+    $fields -join '|'
 }
 
 function Format-DriveHealthError {
@@ -598,25 +617,107 @@ function Get-DriveHealthStats2Row {
     }
 }
 
+function Get-TaniumClientPathFromView {
+    <#
+    .SYNOPSIS
+        Returns the raw Path value of the Tanium Client registry key in one registry view, or $null.
+
+    .DESCRIPTION
+        Opens the given registry view and reads the Path value of the Tanium Client key. The raw
+        value (still possibly quoted or empty) is returned; the caller trims it and checks that the
+        directory exists. Kept in its own function so tests can mock the per-view read (the seam).
+
+    .PARAMETER View
+        'Registry64' or 'Registry32': which registry view to open.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [Microsoft.Win32.RegistryView]$View
+    )
+
+    $result = $null
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+    $subKey = $null
+    try {
+        $subKey = $baseKey.OpenSubKey('SOFTWARE\Tanium\Tanium Client')
+        if ($subKey) {
+            $value = $subKey.GetValue('Path')
+            if ($value -is [string]) { $result = $value }
+        }
+    }
+    finally {
+        if ($subKey) { $subKey.Dispose() }
+        $baseKey.Dispose()
+    }
+    $result
+}
+
 function Get-DriveHealthClientDirectory {
     <#
     .SYNOPSIS
         Returns the Tanium Client installation directory, or $null when it cannot be read.
 
     .DESCRIPTION
-        Reads the Path value of the Tanium Client registry key. Under a 32-bit host this key
-        resolves through WOW6432Node, where the 32-bit client registers; under a 64-bit host it
-        reads the native view. That is the correct view for whichever client bitness runs the
-        script, so no explicit registry view is forced. No CIM, no service lookup and no
-        Get-Command, so the read stays fast.
+        Reads the Path value of the Tanium Client registry key. R-14: the Tanium Client routes
+        package actions through a 32-bit process by default, the repo's older scripts hard-code
+        WOW6432Node, and a 64-bit client registers natively. So the 64-bit view is tried first,
+        then the 32-bit view. The value is trimmed of whitespace and surrounding double quotes, and
+        the first value that is non-empty and whose directory exists is returned; a leftover key
+        from an upgraded client whose directory is gone is skipped. On a 32-bit OS, Registry64
+        silently gives the default view. No CIM, no service lookup and no Get-Command, so the read
+        stays fast.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param()
 
-    # Ignore: a client that is not installed (or an older client that did not write Path) reports
-    # no value, which the caller turns into a clear failure, rather than a terminating error (R-06).
-    Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Tanium\Tanium Client' -Name 'Path' -ErrorAction Ignore
+    foreach ($view in 'Registry64', 'Registry32') {
+        $candidate = Get-TaniumClientPathFromView -View $view
+        if (-not $candidate) { continue }
+        $candidate = $candidate.Trim().Trim('"')
+        if ($candidate -and [System.IO.Directory]::Exists($candidate)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Move-DriveHealthArtifact {
+    <#
+    .SYNOPSIS
+        Moves or replaces the temp file into the artifact path.
+
+    .DESCRIPTION
+        Replaces the existing artifact with the temp file, or moves the temp file into place when
+        there is no existing artifact. Kept in its own function so tests can mock the final
+        replace/move (the seam for the retry).
+
+    .PARAMETER Source
+        The temp file path.
+
+    .PARAMETER Destination
+        The artifact path.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Source,
+
+        [Parameter(Mandatory)]
+        [string]$Destination
+    )
+
+    if ([System.IO.File]::Exists($Destination)) {
+        # [NullString]::Value, not $null: PowerShell converts $null to '' for a .NET string
+        # argument, and File.Replace rejects '' as the backup path on both .NET Framework (5.1)
+        # and .NET (7). NullString passes a real null, meaning no backup (#159).
+        [System.IO.File]::Replace($Source, $Destination, [NullString]::Value)
+    }
+    else {
+        [System.IO.File]::Move($Source, $Destination)
+    }
 }
 
 function Export-DriveHealthStats2 {
@@ -627,9 +728,10 @@ function Export-DriveHealthStats2 {
     .DESCRIPTION
         Runs the slow read once (Get-DriveHealthStats2Row), then writes the rows atomically to
         <Tanium Client directory>\Tools\DriveHealthStats2\drive-health.txt: the rows go to a temp
-        file in the same folder, which is moved or replaced into place. Returns 0 when the
-        artifact was written, even if it holds error rows (the sensor reports those), and 1 when
-        it could not be written (no Tanium Client directory, or a write failure).
+        file in the same folder, which is moved or replaced into place (retried when a reader holds
+        the file). Returns 0 when the artifact was written, even if it holds error rows (the sensor
+        reports those), and 1 when it could not be written (no Tanium Client directory, or a write
+        failure).
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([int])]
@@ -644,30 +746,47 @@ function Export-DriveHealthStats2 {
     $folder = Join-Path -Path $clientDirectory -ChildPath 'Tools\DriveHealthStats2'
     $artifact = Join-Path -Path $folder -ChildPath 'drive-health.txt'
 
-    $rows = [string[]]@(Get-DriveHealthStats2Row)
-
-    # R-23: -WhatIf and -Confirm report and write nothing.
+    # R-23: -WhatIf and -Confirm report and write nothing. The check runs BEFORE the read, so a
+    # -WhatIf run never starts smartctl or the CIM queries.
     if (-not $PSCmdlet.ShouldProcess($artifact, 'write the drive-health rows')) {
         return 0
     }
 
-    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
-        if ($PSCmdlet.ShouldProcess($folder, 'create the Tools\DriveHealthStats2 folder')) {
-            $null = New-Item -Path $folder -ItemType Directory
-        }
-    }
+    $rows = [string[]]@(Get-DriveHealthStats2Row)
 
     $tmp = Join-Path -Path $folder -ChildPath ('.drive-health.' + [System.Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        [System.IO.File]::WriteAllLines($tmp, $rows, [System.Text.Encoding]::ASCII)
-        if ([System.IO.File]::Exists($artifact)) {
-            # [NullString]::Value, not $null: PowerShell converts $null to '' for a .NET string
-            # argument, and File.Replace rejects '' as the backup path on both .NET Framework (5.1)
-            # and .NET (7). NullString passes a real null, meaning no backup (#159).
-            [System.IO.File]::Replace($tmp, $artifact, [NullString]::Value)
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            if ($PSCmdlet.ShouldProcess($folder, 'create the Tools\DriveHealthStats2 folder')) {
+                # -ErrorAction Stop: a folder-create failure is exactly one error and exit 1.
+                $null = New-Item -Path $folder -ItemType Directory -ErrorAction Stop
+            }
         }
-        else {
-            [System.IO.File]::Move($tmp, $artifact)
+
+        # R-06: Ignore keeps a sweep failure out of the package's own error reporting. Remove temp
+        # files left by a killed run that are older than an hour, so a crash on every run does not
+        # grow the folder by one file each time (R-22). -Force so the dot-prefixed temp files are
+        # seen on every host (hidden on Unix-like file systems).
+        Get-ChildItem -LiteralPath $folder -Filter '.drive-health.*.tmp' -File -Force -ErrorAction Ignore |
+            Where-Object { ([DateTime]::UtcNow - $_.LastWriteTimeUtc).TotalHours -gt 1 } |
+            Remove-Item -Force -ErrorAction Ignore
+
+        # UTF-8 with a BOM: the sensor's ReadAllLines honors the BOM, so a non-ASCII friendly name
+        # or serial survives a write and a read.
+        [System.IO.File]::WriteAllLines($tmp, $rows, (New-Object System.Text.UTF8Encoding $true))
+
+        # Retry the final replace/move when a reader holds the artifact without FILE_SHARE_DELETE
+        # (a sharing violation). Only System.IO.IOException is retried; anything else, and the last
+        # attempt, rethrows.
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+                Move-DriveHealthArtifact -Source $tmp -Destination $artifact
+                break
+            }
+            catch [System.IO.IOException] {
+                if ($attempt -eq 5) { throw }
+                Start-Sleep -Milliseconds 200
+            }
         }
     }
     catch {
