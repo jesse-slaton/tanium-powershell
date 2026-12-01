@@ -37,10 +37,6 @@ None. No tracked script clones or loads another repository.
 
 ## Not dependencies
 
-No baseline scan tool (STIG or CIS) is a dependency: no tracked script uses one. If one is ever wanted
-(see issue #30), the pick is HardeningKitty (https://github.com/scipag/HardeningKitty, MIT, runs on
-Windows PowerShell 5.1 and PowerShell 7, read-only Invoke-HardeningKitty -Mode Audit, needs no DSC or
-WinRM, and must run elevated because it reads machine-wide settings). Its limits: the DISA STIG lists are old (Windows 10 and Server 2019 STIG v2r1; none for Server
-2022/2025 or Windows 11), so it fits CIS and Microsoft baseline auditing, not current DISA STIG auditing.
-Alternatives: Tanium Comply first, if the tenant is licensed (no third-party code); PowerSTIG only for
-DISA-exact needs and only if Windows PowerShell 5.1 and classic DSC 1.1 are acceptable.
+No baseline scan tool (STIG or CIS) is a dependency: no tracked script uses one. Endpoint
+benchmark scanning is Tanium Comply's job, if the tenant is licensed for it. Choosing a general
+Windows baseline audit tool is tracked in jesse-slaton/powershell-utilities#215, not here.
