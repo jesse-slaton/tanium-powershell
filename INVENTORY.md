@@ -39,8 +39,8 @@ manifest but have no file in this repository, so the module as committed is inco
 | total | 188 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
-version, malformed PATH) move here with their module functions inlined, per #55; #56 imports them
-one per PR.
+version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
+self-contained, inlined wrapper per PR.
 
 ## Inventory
 
