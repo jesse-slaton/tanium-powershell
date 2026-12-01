@@ -41,6 +41,28 @@ Describe 'Get-DriveHealthStats2Row' {
         $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data has not been collected; run the Export-DriveHealthStats2 package|||||'
     }
 
+    It 'reports not collected when the folder exists but the artifact does not (real read, FileNotFoundException)' {
+        $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data has not been collected; run the Export-DriveHealthStats2 package|||||'
+    }
+
+    It 'reports an access failure as unreadable, not as not collected' {
+        # The file is absent on disk, so a File.Exists guard would answer "not collected" before
+        # the read ran; the sensor must classify by the read's own exception instead.
+        Mock Read-DriveHealthArtifactLines { throw (New-Object System.UnauthorizedAccessException 'Access to the path is denied.') }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be 'Drive health could not be read|Sensor error|drive health data could not be read: Access to the path is denied.|||||'
+    }
+
+    It 'never uses File.Exists to decide whether the artifact was collected' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$null, [ref]$null)
+        $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'Exists' -and "$($n.Expression)" -match 'IO\.File\]$' }, $true))
+        $calls.Count | Should -Be 0
+    }
+
     It 'returns no rows when the artifact is empty (a complete run with no SMART table)' {
         $null = New-Item -Path (Split-Path $script:artifact) -ItemType Directory -Force
         $null = New-Item -Path $script:artifact -ItemType File -Force

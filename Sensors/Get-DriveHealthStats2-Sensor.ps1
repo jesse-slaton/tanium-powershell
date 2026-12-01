@@ -252,11 +252,31 @@ function Get-DriveHealthStats2Row {
     }
 
     $artifact = [System.IO.Path]::Combine($clientDirectory, 'Tools', 'DriveHealthStats2', 'drive-health.txt')
-    if (-not [System.IO.File]::Exists($artifact)) {
-        Format-DriveHealthError -Message 'drive health data has not been collected; run the Export-DriveHealthStats2 package'
+    # Read first and classify the failure, rather than testing File.Exists: File.Exists returns
+    # $false for some access-denied paths, which would report an unreadable artifact as
+    # "not collected". Only a genuine not-found (file or folder) means the package has not run.
+    try {
+        $lines = @(Read-DriveHealthArtifactLines -Path $artifact)
+    }
+    catch {
+        # A .NET method call that throws is wrapped in MethodInvocationException ("Exception
+        # calling ... with N argument(s)"); classify and report the underlying exception, as
+        # measured on the VM.
+        $reason = $_.Exception
+        if ($reason -is [System.Management.Automation.MethodInvocationException] -and $reason.InnerException) {
+            $reason = $reason.InnerException
+        }
+        if ($reason -is [System.IO.FileNotFoundException] -or $reason -is [System.IO.DirectoryNotFoundException]) {
+            Format-DriveHealthError -Message 'drive health data has not been collected; run the Export-DriveHealthStats2 package'
+        }
+        else {
+            Format-DriveHealthError -Message "drive health data could not be read: $($reason.Message)"
+        }
         return
     }
 
+    # The file was just read, so it exists; GetLastWriteTimeUtc returns 1601-01-01 rather than
+    # throwing only for a file that does not exist.
     $lastWriteTimeUtc = [System.IO.File]::GetLastWriteTimeUtc($artifact)
     if (Test-DriveHealthArtifactFuture -LastWriteTimeUtc $lastWriteTimeUtc) {
         Format-DriveHealthError -Message 'drive health data has a future timestamp; check the endpoint clock'
@@ -264,20 +284,6 @@ function Get-DriveHealthStats2Row {
     }
     if (Test-DriveHealthArtifactStale -LastWriteTimeUtc $lastWriteTimeUtc) {
         Format-DriveHealthError -Message 'drive health data is stale; run the Export-DriveHealthStats2 package'
-        return
-    }
-
-    try {
-        $lines = @(Read-DriveHealthArtifactLines -Path $artifact)
-    }
-    catch {
-        # A .NET method call that throws is wrapped in MethodInvocationException ("Exception
-        # calling ... with N argument(s)"); report the underlying reason, as measured on the VM.
-        $reason = $_.Exception
-        if ($reason -is [System.Management.Automation.MethodInvocationException] -and $reason.InnerException) {
-            $reason = $reason.InnerException
-        }
-        Format-DriveHealthError -Message "drive health data could not be read: $($reason.Message)"
         return
     }
 

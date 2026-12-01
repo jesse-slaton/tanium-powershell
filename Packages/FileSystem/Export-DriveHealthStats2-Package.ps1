@@ -372,6 +372,13 @@ function Invoke-Smartctl {
         never answers cannot hang the package past its budget. Output is captured in memory,
         never a temp file.
 
+        Stopping is requested, not guaranteed. If smartctl has not exited 1000 ms after it is
+        told to stop, the storage call it is blocked in has not returned, and Windows ends the
+        process only when that call returns. No user-mode handle or wait can end it sooner, so
+        the function reports "had not exited 1000 ms after it was told to stop" and moves on
+        rather than block the package. A run leaves at most one such process per drive, and
+        each ends when its storage call returns.
+
     .PARAMETER Device
         The device to read, such as C: or /dev/sda.
 
