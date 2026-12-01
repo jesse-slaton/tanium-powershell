@@ -289,6 +289,19 @@ Describe 'Find-Smartctl' {
         @($script:pathChecks).Count | Should -Be 2
     }
 
+    It 'accepts a drive-rooted entry written with a forward slash and probes it normalized' {
+        $env:Path = 'C:/tools'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
+        @($script:pathChecks) | Should -Be @('C:\tools')
+    }
+
+    It 'skips a drive-relative entry such as C:tools without touching it' {
+        $env:Path = 'C:tools'
+        Find-Smartctl | Should -BeNullOrEmpty
+        @($script:pathChecks).Count | Should -Be 0
+        @($script:driveTypeCalls).Count | Should -Be 0
+    }
+
     It 'returns nothing when no smartctl.exe is on the PATH' {
         $env:Path = 'C:\first;C:\second'
         Find-Smartctl | Should -BeNullOrEmpty
@@ -392,6 +405,8 @@ public static class SmartctlProcessFake {
         $script:smartctlExitCode = 0
         $script:smartctlExited = $true
         $script:smartctlHasExited = $true
+        $script:smartctlStopConfirmed = $true
+        $script:smartctlStdoutPending = $false
         $script:smartctlDisposed = $false
         $script:smartctlCalls = @()
         $script:smartctlWaits = @()
@@ -413,7 +428,7 @@ public static class SmartctlProcessFake {
                 param([int]$Milliseconds = -1)
                 $script:smartctlCalls += 'WaitForExit'
                 $script:smartctlWaits += $Milliseconds
-                $script:smartctlExited
+                if ($script:smartctlWaits.Count -gt 1) { $script:smartctlStopConfirmed } else { $script:smartctlExited }
             }
             $process | Add-Member -MemberType ScriptProperty -Name HasExited -Value { $script:smartctlHasExited }
             $process | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
@@ -425,7 +440,13 @@ public static class SmartctlProcessFake {
                 $so = [pscustomobject]@{}
                 $so | Add-Member -MemberType ScriptMethod -Name ReadToEndAsync -Value {
                     $script:smartctlCalls += 'StdOut.ReadToEndAsync'
-                    [System.Threading.Tasks.Task]::FromResult(($script:smartctlLines -join "`r`n") + "`r`n")
+                    if ($script:smartctlStdoutPending) {
+                        # A read that never reaches end of stream, as when a child holds the pipe.
+                        (New-Object 'System.Threading.Tasks.TaskCompletionSource[string]').Task
+                    }
+                    else {
+                        [System.Threading.Tasks.Task]::FromResult(($script:smartctlLines -join "`r`n") + "`r`n")
+                    }
                 }
                 $so
             }
@@ -486,13 +507,38 @@ public static class SmartctlProcessFake {
         $script:smartctlWaits | Should -Be @(2000, 1000)
     }
 
+    It 'does not say smartctl was stopped when the stop is not confirmed' {
+        $script:smartctlExited = $false
+        $script:smartctlHasExited = $false
+        $script:smartctlStopConfirmed = $false
+        $result = Invoke-Smartctl -Device 'D:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
+        $result | Should -BeNullOrEmpty
+        @($err).Count | Should -Be 1
+        "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and had not exited 1000 ms after it was told to stop'
+        "$err" | Should -Not -Match 'was stopped'
+        $script:smartctlWaits | Should -Be @(2000, 1000)
+    }
+
+    It 'bounds the output read after smartctl exits' {
+        $script:smartctlStdoutPending = $true
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $result = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -TimeoutMilliseconds 300 -ErrorVariable err -ErrorAction SilentlyContinue
+        $watch.Stop()
+        $result | Should -BeNullOrEmpty
+        "$err" | Should -Match 'smartctl -A C: exited but its output was not read within \d+ ms'
+        $watch.ElapsedMilliseconds | Should -BeLessThan 2000
+    }
+
     It 'starts reading both streams before it waits for the process' {
         $script:smartctlLines = @('attribute table')
         $null = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
         $stdoutIndex = [array]::IndexOf($script:smartctlCalls, 'StdOut.ReadToEndAsync')
+        $stderrIndex = [array]::IndexOf($script:smartctlCalls, 'StdErr.ReadToEndAsync')
         $waitIndex = [array]::IndexOf($script:smartctlCalls, 'WaitForExit')
         $stdoutIndex | Should -BeGreaterOrEqual 0
+        $stderrIndex | Should -BeGreaterOrEqual 0
         $stdoutIndex | Should -BeLessThan $waitIndex
+        $stderrIndex | Should -BeLessThan $waitIndex
     }
 
     It 'disposes the process and still lets a Start failure reach the caller' {

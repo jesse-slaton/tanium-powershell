@@ -56,7 +56,8 @@
 
         2 s   the logical-disk query,
         2 s   the shared smartctl budget, plus up to 1 s for each process it must stop
-              (at most one), and
+              (at most one) or up to 250 ms to finish reading the output of the drive
+              that spends the budget, and
         4 s   per fixed drive (a 2-second partition lookup and a 2-second disk lookup),
 
     so about 9 seconds on a one-drive endpoint and 21 seconds on a four-drive endpoint, plus
@@ -176,9 +177,12 @@ function Find-Smartctl {
         if (-not $dir) { continue }
         # UNC (including \\?\UNC\...) and forward-slash UNC never touch a share (#162).
         if ($dir -match '^\\\\|^//') { continue }
-        # Only a rooted drive-letter entry is local; this skips relative entries, %VAR% entries
-        # and anything else before its file path is ever built or checked.
-        if ($dir -notmatch '^[A-Za-z]:\\') { continue }
+        # Only a rooted drive-letter entry is local; this skips relative entries, %VAR% entries,
+        # drive-relative entries such as C:tools, and anything else before its file path is ever
+        # built or checked. Windows accepts either separator after the drive letter, so C:/tools
+        # is the same directory as C:\tools; normalize it before it is probed.
+        if ($dir -notmatch '^[A-Za-z]:[\\/]') { continue }
+        $dir = $dir.Replace('/', '\')
         # A PATH entry holding a character .NET rejects is skipped before any path API runs, so
         # the scan never throws and never leaks into the caller's -ErrorVariable (R-06).
         if ($dir.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { continue }
@@ -389,9 +393,11 @@ function Invoke-Smartctl {
         }
         # Read both streams asynchronously BEFORE waiting so a long table cannot fill the
         # OS pipe buffer and deadlock smartctl before WaitForExit returns.
+        $readWatch = [System.Diagnostics.Stopwatch]::StartNew()
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
         $timedOut = $false
+        $stopConfirmed = $false
         if (-not $process.WaitForExit($TimeoutMilliseconds)) {
             $timedOut = $true
             if ($process.HasExited) {
@@ -408,11 +414,28 @@ function Invoke-Smartctl {
                 # smartctl's storage IOCTL finishes (the case the timeout exists for). If it is
                 # still alive after 1000 ms, give up and move on rather than block the sensor
                 # past its runtime budget.
-                $null = $process.WaitForExit(1000)
+                $stopConfirmed = $process.WaitForExit(1000)
             }
         }
         if ($timedOut) {
-            Write-Error -Message ("smartctl -A {0} timed out after {1} ms and was stopped" -f $Device, $TimeoutMilliseconds)
+            # Say "was stopped" only when the second wait confirmed the exit; pending storage I/O
+            # can keep a terminated process alive past the 1000 ms grace.
+            if ($stopConfirmed) {
+                Write-Error -Message ("smartctl -A {0} timed out after {1} ms and was stopped" -f $Device, $TimeoutMilliseconds)
+            }
+            else {
+                Write-Error -Message ("smartctl -A {0} timed out after {1} ms and had not exited 1000 ms after it was told to stop" -f $Device, $TimeoutMilliseconds)
+            }
+            return
+        }
+        # Bound the drain too. The streams normally reach end of stream as soon as smartctl
+        # exits, but a child process that inherited a pipe could hold it open, and .Result
+        # would then wait without limit. Wait for what is left of this call's budget, with a
+        # 250 ms floor so a read that is finishing as the budget runs out is not reported as a
+        # failure; the caller charges this time against the shared budget.
+        $drainMs = [System.Math]::Max(250, $TimeoutMilliseconds - [int]$readWatch.ElapsedMilliseconds)
+        if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), $drainMs)) {
+            Write-Error -Message ("smartctl -A {0} exited but its output was not read within {1} ms" -f $Device, $drainMs)
             return
         }
         $text = $stdoutTask.Result
