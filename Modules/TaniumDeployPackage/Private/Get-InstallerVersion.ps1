@@ -81,9 +81,11 @@ function Get-InstallerVersion {
         }
 
         '.msi' {
-            # Use MSI module from PSGallery (Install-Module MSI)
+            # The MSI module from the Gallery. Its only release is a prerelease, and
+            # PowerShellGet 1.0, which ships with Windows PowerShell 5.1, cannot install a
+            # prerelease at all, so the working install is from PowerShell 7.
             if (-not (Get-Module -ListAvailable -Name MSI)) {
-                Write-Warning "MSI module not installed. Install with: Install-Module MSI -Scope CurrentUser"
+                Write-Warning "MSI module not installed. From PowerShell 7 run: Install-PSResource MSI -Prerelease. PowerShellGet on Windows PowerShell 5.1 cannot install this prerelease."
                 Write-Warning "Skipping version extraction for MSI file"
                 return $null
             }
@@ -91,10 +93,16 @@ function Get-InstallerVersion {
             try {
                 Write-Verbose "Using MSI module to query version: $InstallerPath"
                 Import-Module MSI -ErrorAction Stop
-                $msiInfo = Get-MSIFileInformation -Path $InstallerPath -ErrorAction Stop
-                if ($msiInfo.ProductVersion) {
-                    Write-Verbose "Extracted version from MSI: $($msiInfo.ProductVersion)"
-                    return $msiInfo.ProductVersion
+                # Get-MSIProperty reads the package's Property table and returns one record per
+                # property (columns Property and Value); ProductVersion is the Value of the
+                # record whose Property is 'ProductVersion'. (Get-MSIProductInfo describes
+                # registered, installed products, not a file on disk.)
+                $record = Get-MSIProperty -LiteralPath $InstallerPath -Property ProductVersion -ErrorAction Stop |
+                    Where-Object { $_.Property -eq 'ProductVersion' } |
+                    Select-Object -First 1
+                if ($record -and $record.Value) {
+                    Write-Verbose "Extracted version from MSI: $($record.Value)"
+                    return [string]$record.Value
                 }
             } catch {
                 Write-Warning "Failed to extract version from MSI using MSI module: $_"
