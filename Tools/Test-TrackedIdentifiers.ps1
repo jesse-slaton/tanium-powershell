@@ -444,6 +444,10 @@ function Invoke-IdentifierCheck {
             }
         }
 
+        # One display name for every diagnostic about this file: when the path itself matches the
+        # private list, no branch may print it, whatever kind of finding produced the line.
+        $displayPath = if ($pathIsPrivate) { '(tracked path #{0})' -f ([array]::IndexOf($files, $relative) + 1) } else { $normal }
+
         $full = [System.IO.Path]::Combine($RepoRoot, $relative)
         if (-not [System.IO.File]::Exists($full)) { continue }
         $decoded = ConvertFrom-FileBytes -Bytes ([System.IO.File]::ReadAllBytes($full))
@@ -451,16 +455,15 @@ function Invoke-IdentifierCheck {
         if ($decoded.Status -eq 'unresolved') {
             # A path that matches the private list is shown by its position in git ls-files, never
             # by name: the diagnostic must not disclose the value the list protects.
-            $shown = if ($pathIsPrivate) { 'tracked file #{0}' -f ([array]::IndexOf($files, $relative) + 1) } else { $normal }
-            $unresolved.Add([pscustomobject]@{ Path = $shown; Reason = $decoded.Reason })
+            $unresolved.Add([pscustomobject]@{ Path = $displayPath; Reason = $decoded.Reason })
             continue
         }
         foreach ($f in (Find-IdentifierFinding -Text $decoded.Text -Allowance $allowance -SkipCheck $skipCheck)) {
-            $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = $f.Cat })
+            $hits.Add([pscustomobject]@{ Path = $displayPath; Line = $f.Line; Column = $f.Col; Category = $f.Cat })
         }
         if ($null -ne $matcher) {
             foreach ($f in (Find-PrivateListFinding -Text $decoded.Text -Matcher $matcher)) {
-                $hits.Add([pscustomobject]@{ Path = $normal; Line = $f.Line; Column = $f.Col; Category = 'private-list' })
+                $hits.Add([pscustomobject]@{ Path = $displayPath; Line = $f.Line; Column = $f.Col; Category = 'private-list' })
             }
         }
     }

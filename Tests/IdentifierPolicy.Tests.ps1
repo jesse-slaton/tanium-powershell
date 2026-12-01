@@ -282,8 +282,19 @@ Describe 'Test-TrackedIdentifiers private list' {
         $r = Invoke-Scan $repo -PrivateList $list
         $r.Code | Should -Be 2 -Because $r.Text
         $r.Text | Should -Not -Match 'fixture-word' -Because 'a private value in a path is never printed'
-        $r.Text | Should -Match 'unresolved encoding: tracked file #\d+:' -Because $r.Text
+        $r.Text | Should -Match 'unresolved encoding: \(tracked path #\d+\):' -Because $r.Text
         $r.Text | Should -Match 'unresolved encoding: plain-bad\.txt:' -Because 'a path with no private value is still printed'
+    }
+
+    It 'does not print a private value held in the path of a file that has an ordinary finding' {
+        # The path matches the private list and the contents hold a host outside the allowlist.
+        $repo = New-FixtureRepo @{ 'fixture-word-dir/hit.ps1' = "see http://alpha.example.org/x`n" }
+        $list = Join-Path $TestDrive 'outside-list5.txt'
+        [System.IO.File]::WriteAllBytes($list, (ConvertTo-Utf8 "fixture-word`n"))
+        $r = Invoke-Scan $repo -PrivateList $list
+        $r.Code | Should -Be 1 -Because $r.Text
+        $r.Text | Should -Not -Match 'fixture-word' -Because 'a private value in a path is never printed'
+        $r.Text | Should -Match '\(tracked path #\d+\):1:\d+ url-host' -Because $r.Text
     }
 
     It 'prints the path of an unresolved file when no private list is active' {
