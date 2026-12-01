@@ -70,6 +70,8 @@ Describe 'Get-DriveHealthStats2Row' {
             $result = @(Get-DriveHealthStats2Row -ErrorVariable err)
             $result.Count | Should -Be 1
             $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|drive health data could not be read: '
+            # The reason is the underlying .NET message, not PowerShell's method-call wrapper.
+            $result[0] | Should -Not -Match 'Exception calling'
             $err.Count | Should -Be 0
         }
         finally {

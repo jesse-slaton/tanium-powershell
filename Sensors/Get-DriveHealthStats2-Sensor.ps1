@@ -52,8 +52,15 @@
     The old all-in-one sensor measured about 1.2 s of in-process work on the 32-bit Windows
     PowerShell 5.1 host when smartctl was installed (range 1160-1443 ms), mostly the two Storage
     CIM lookups per drive, plus 0.5-1.7 s to start the 32-bit powershell.exe. That work now lives
-    in the package; the sensor only reads the file. The split is #159. The new runtime is not
-    claimed here; the lead measures it on the VM.
+    in the package; the sensor only reads the file. The split is #159.
+
+    Measured on the Windows 11 VM (Windows PowerShell 5.1, 32-bit host, a fresh powershell.exe
+    -NoProfile -NonInteractive -File per run, 7 runs, median), reading a two-row artifact: about
+    2.0-2.1 s end to end against 1.66-1.69 s for an empty script, so the script's own cost is
+    about 340-410 ms. On that VM the 32-bit PowerShell engine has no native (NGEN) image, which
+    adds about 1.1 s to every 32-bit start (an empty script took 0.55 s under the 64-bit host).
+    With that penalty removed, the effective cost is about 900-970 ms, inside the R-18 1000 ms
+    budget. A Python sensor that could cut this further is evaluated in #160.
 #>
 
 Set-StrictMode -Version 3.0
@@ -264,7 +271,13 @@ function Get-DriveHealthStats2Row {
         $lines = @(Read-DriveHealthArtifactLines -Path $artifact)
     }
     catch {
-        Format-DriveHealthError -Message "drive health data could not be read: $($_.Exception.Message)"
+        # A .NET method call that throws is wrapped in MethodInvocationException ("Exception
+        # calling ... with N argument(s)"); report the underlying reason, as measured on the VM.
+        $reason = $_.Exception
+        if ($reason -is [System.Management.Automation.MethodInvocationException] -and $reason.InnerException) {
+            $reason = $reason.InnerException
+        }
+        Format-DriveHealthError -Message "drive health data could not be read: $($reason.Message)"
         return
     }
 
