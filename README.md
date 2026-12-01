@@ -56,18 +56,18 @@ directories.
 # Install required modules
 Install-Module PSScriptAnalyzer, Pester -Scope CurrentUser -Force
 
-# For specific scripts, you may also need:
-# Install-Module ActiveDirectory, LidarrPS, AWSPowerShell -Scope CurrentUser
+# For specific scripts, you may also need (see EXTERNAL_REPOS.txt):
+# Install-Module PSSQLite -RequiredVersion 1.1.0 -Scope CurrentUser
+# Install-Module MSCatalogLTS -RequiredVersion 2.1.0.2 -Scope CurrentUser
+# The MSI module's only Gallery release is a prerelease, which PowerShellGet on 5.1 cannot
+# install. From PowerShell 7: Install-PSResource MSI -Prerelease
 ```
 
-### External Repositories
+### External dependencies
 
-Some scripts depend on external repositories. `EXTERNAL_REPOS.txt` is the dependency list, and it
-is being rebuilt from the real dependencies in #30; until that lands it still carries entries the
-repository no longer uses. It is meant to record:
-- Repositories to fork/star
-- Installation instructions
-- Local path requirements
+No script depends on another repository. See `EXTERNAL_REPOS.txt` for the PowerShell Gallery modules
+that scripts load (PSSQLite, MSCatalogLTS, MSI), the dev and CI tools, and why no baseline scan tool
+is a dependency.
 
 ## Running the tests
 
