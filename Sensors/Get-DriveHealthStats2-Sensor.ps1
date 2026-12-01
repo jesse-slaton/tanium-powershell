@@ -66,8 +66,9 @@
     endpoint reads in a few seconds. On the 32-bit 5.1 host with smartctl absent, the common
     endpoint case, Get-Command took about 2.8 s (2860, 2704, 2899 ms) because a missing
     command scans every module, and a direct PATH scan took about 0.17-0.26 s (261, 170,
-    185 ms); the whole sensor measured about 3060 ms median with smartctl absent and about
-    1190 ms with it present. On slow storage the sensor can exceed the R-18 1000 ms budget;
+    185 ms); the whole sensor measured about 345 ms median with smartctl absent (range
+    339-386 ms) and about 1272 ms with it present (range 1160-1443 ms). On slow storage the
+    sensor can exceed the R-18 1000 ms budget;
     moving the R-30 package-plus-sensor split to its own issue is tracked in #159, and a
     Python port of this sensor is being evaluated in #160.
 
@@ -75,20 +76,26 @@
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with
     their module import removed. This copy is frozen at the pinned SHA and does not track
     later fixes made in powershell-utilities.
-    Declared difference from the pinned source: the two single-result lookups (the WMI
+    Declared differences from the pinned source: the two single-result lookups (the WMI
     $smart lookup and the per-drive partition lookup) collect into an array and index it
     rather than piping through Select-Object -First 1, because on Windows PowerShell 5.1
     Select-Object -First stops its upstream cmdlet by throwing StopUpstreamCommandsException,
     which a streaming CIM cmdlet such as Get-CimInstance can surface into the enclosing
-    try/catch as a false failure. Also declared: smartctl is located once up front with a
-    PATH scan (Find-Smartctl) rather than Get-Command, and its resolved full path is passed
-    to Invoke-Smartctl, so smartctl is launched from exactly that file instead of a bare
-    'smartctl' that CreateProcess re-resolves through PATH for every drive.
+    try/catch as a false failure. Get-Partition and Get-Disk are replaced by the
+    MSFT_Partition and MSFT_Disk CIM classes, each read with a 2-second operation timeout,
+    because autoloading the Storage module measured 5.5 to 9.3 s on the 32-bit host. On the
+    Wmi path, BusType is the raw MSFT_Disk numeric code (11 for SATA) where the pinned source
+    printed the Storage module's enum name. smartctl is located once up front with a PATH scan
+    (Find-Smartctl) instead of relying on the call operator to resolve a bare 'smartctl' as
+    the pinned source did with "& smartctl", and its resolved full path is passed to
+    Invoke-Smartctl, so smartctl is launched from exactly that file.
 
     Residual risk (#162): a PATH entry on a fixed local drive can still be a directory junction
     or symlink whose target is a share, which the drive-type check does not see because it reads
-    only the drive letter's type, not the directory's reparse data. Reading that reparse data is
-    out of scope here.
+    only the drive letter's type, not the directory's reparse data. A drive letter that reports
+    Fixed while its storage is remote (an iSCSI LUN, a VHD/VHDX attached from an SMB share, a
+    userspace filesystem mount) passes the drive-type check. Reading that reparse data is out of
+    scope here.
 #>
 Set-StrictMode -Version 3.0
 
@@ -102,7 +109,8 @@ function Get-LocalDriveType {
         value for a drive letter and never opens the target (a mapped network drive is reported
         as Network with no network round trip). Kept in its own function so tests can mock it
         instead of constructing a real DriveInfo for a fake letter (#162). An invalid drive
-        letter throws, and the caller treats that as non-fixed.
+        letter throws; Find-Smartctl passes only letters it already matched as rooted drives, so
+        it never throws in the sensor.
     #>
     [CmdletBinding()]
     [OutputType([System.IO.DriveType])]
@@ -112,6 +120,28 @@ function Get-LocalDriveType {
     )
 
     (New-Object System.IO.DriveInfo $Letter).DriveType
+}
+
+function Test-SmartctlFile {
+    <#
+    .SYNOPSIS
+        Returns whether smartctl.exe exists in a directory, without throwing for a malformed path.
+
+    .DESCRIPTION
+        Wraps [System.IO.File]::Exists([System.IO.Path]::Combine($Directory, 'smartctl.exe')).
+        Both methods accept any valid path string and never throw, so a PATH entry the .NET path
+        rules reject is still answered with $false rather than a thrown error that would leak into
+        the caller's -ErrorVariable. Kept in its own function so tests can mock the file check
+        without reaching the real file system.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory
+    )
+
+    [System.IO.File]::Exists([System.IO.Path]::Combine($Directory, 'smartctl.exe'))
 }
 
 function Find-Smartctl {
@@ -127,53 +157,44 @@ function Find-Smartctl {
         path of the first smartctl.exe found. A malformed PATH entry (illegal characters) is
         skipped rather than thrown.
 
-        A sensor must never reach a remote file system (#162): if every endpoint Test-Path's a
+        A sensor must never reach a remote file system (#162): if every endpoint checks a
         share at once the file server is flooded and the sensor hangs. So each PATH entry is
-        decided local before it is joined or tested, using only string and drive-type checks
-        that never touch the entry. UNC entries, relative entries, unexpanded %VAR% entries and
-        entries on a drive that is not fixed and local are all skipped without touching them.
+        decided local before its file path is built or checked, using only string and drive-type
+        checks that never touch the entry. UNC entries, relative entries, unexpanded %VAR%
+        entries, entries with an illegal path character and entries on a drive that is not fixed
+        and local are all skipped without touching them.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param()
 
-    # Skip every entry that could be remote or is not a rooted local drive before it is joined
-    # or tested, so Test-Path never touches a share (#162). The drive-type result is cached per
-    # letter so Get-LocalDriveType runs once per drive.
+    # Skip every entry that could be remote or is not a rooted local drive before its file path
+    # is built or checked, so the scan never reaches a share (#162). The drive-type result is
+    # cached per letter so Get-LocalDriveType runs once per drive.
     $driveType = @{}
     foreach ($dir in @($env:Path -split ';')) {
         if (-not $dir) { continue }
         # UNC (including \\?\UNC\...) and forward-slash UNC never touch a share (#162).
         if ($dir -match '^\\\\|^//') { continue }
         # Only a rooted drive-letter entry is local; this skips relative entries, %VAR% entries
-        # and anything else before it is ever joined or tested.
+        # and anything else before its file path is ever built or checked.
         if ($dir -notmatch '^[A-Za-z]:\\') { continue }
+        # A PATH entry holding a character .NET rejects is skipped before any path API runs, so
+        # the scan never throws and never leaks into the caller's -ErrorVariable (R-06).
+        if ($dir.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { continue }
         $letter = $dir.Substring(0, 1)
         if (-not $driveType.ContainsKey($letter)) {
-            try {
-                # R-06: Get-LocalDriveType is a local GetDriveType read that never opens the
-                # target; an invalid drive letter throws, and the entry is then skipped.
-                $driveType[$letter] = Get-LocalDriveType -Letter $letter
-            }
-            catch {
-                $driveType[$letter] = $null
-            }
+            # Get-LocalDriveType is a local GetDriveType read that never opens the target. The
+            # rooted-drive regex above guarantees a valid drive letter, so the DriveInfo
+            # constructor does not throw, and nothing here can leak into the caller.
+            $driveType[$letter] = Get-LocalDriveType -Letter $letter
         }
         if ($driveType[$letter] -ne 'Fixed') { continue }
-        try {
-            # Join-Path/Test-Path on a malformed PATH entry (illegal characters) throw on
-            # Windows; Ignore suppresses the non-terminating error a drive-style entry raises
-            # on other hosts. Either way the entry is skipped, not thrown, and nothing leaks
-            # into the caller's -ErrorVariable (R-06).
-            $candidate = Join-Path -Path $dir -ChildPath 'smartctl.exe' -ErrorAction Ignore
-            if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction Ignore) {
-                return $candidate
-            }
-        }
-        catch {
-            # A malformed PATH entry (illegal characters) makes Join-Path or Test-Path throw;
-            # skip the entry and keep scanning (R-06).
-            continue
+        # Test-SmartctlFile wraps [System.IO.File]::Exists([System.IO.Path]::Combine(...)),
+        # which never throws for a valid path string, so the entry is decided local first and
+        # the file is tested without leaking an error into the caller's -ErrorVariable (R-06).
+        if (Test-SmartctlFile -Directory $dir) {
+            return [System.IO.Path]::Combine($dir, 'smartctl.exe')
         }
     }
 }
@@ -298,9 +319,9 @@ function Get-DriveHealth {
         # leak it into a spurious error row) (R-06).
         $partition = @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -Filter "DriveLetter='$($letter.Substring(0, 1))'" -OperationTimeoutSec 2 -ErrorAction Ignore)
         if ($partition) { $partition = $partition[0] }
-        # Ignore: a partition number with no matching disk reports empty disk details rather than
-        # failing the drive (R-06).
         $disk = if ($partition) {
+            # Ignore: a partition number with no matching disk reports empty disk details rather
+            # than failing the drive (R-06).
             Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Disk -Filter "Number=$($partition.DiskNumber)" -OperationTimeoutSec 2 -ErrorAction Ignore
         }
         ConvertTo-DriveHealthRecord -DriveLetter $letter -Disk $disk -Values $values
@@ -334,7 +355,8 @@ function Invoke-Smartctl {
     .PARAMETER Path
         The full path of the smartctl.exe to launch. The caller resolves it once with
         Find-Smartctl and passes it here, so CreateProcess does not re-resolve a bare 'smartctl'
-        through PATH for every drive. Defaults to 'smartctl' (resolved from PATH).
+        through PATH for every drive. Required, with no default, so smartctl is always launched
+        from the resolved full path.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -344,7 +366,8 @@ function Invoke-Smartctl {
 
         [int]$TimeoutMilliseconds = 2000,
 
-        [string]$Path = 'smartctl'
+        [Parameter(Mandatory = $true)]
+        [string]$Path
     )
 
     $process = New-Object System.Diagnostics.Process

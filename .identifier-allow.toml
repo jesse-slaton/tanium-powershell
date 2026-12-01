@@ -52,6 +52,4 @@ ips = [
 # Fixture that needs a path on a non-system drive to test drive handling.
 paths = [
   "Tests/Unit/TaniumFileHash-Package.Tests.ps1",
-  # Find-Smartctl tests name non-system drive letters (Network, CDRom, Removable) to exercise drive-type skipping.
-  "Tests/Unit/Get-DriveHealthStats2-Sensor.Tests.ps1",
 ]

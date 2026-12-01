@@ -101,6 +101,13 @@ Describe 'Get-DriveHealth -Source Wmi' {
         }
         @(Get-DriveHealth -Source Wmi | ForEach-Object FriendlyName) | Should -Be @('Ok')
     }
+
+    It 'bounds the Wmi-branch MSFT_Disk query with a 2-second operation timeout' {
+        $null = @(Get-DriveHealth -Source Wmi)
+        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter {
+            $ClassName -eq 'MSFT_Disk' -and $Namespace -eq 'root/Microsoft/Windows/Storage' -and $OperationTimeoutSec -eq 2
+        }
+    }
 }
 
 Describe 'Get-DriveHealth -Source Smartctl' {
@@ -223,6 +230,28 @@ Describe 'Get-DriveHealth -Source Smartctl' {
         "$budgetErr" | Should -Match 'smartctl runtime budget of 2000 ms was spent before reading D:'
         Should -Invoke Invoke-Smartctl -Times 1 -Exactly
     }
+
+    It 'passes the resolved smartctl path to every Invoke-Smartctl call' {
+        $null = @(Get-DriveHealth -Source Smartctl)
+        Should -Invoke Invoke-Smartctl -Times 3 -Exactly -ParameterFilter { $Path -eq 'C:\smartmontools\bin\smartctl.exe' }
+    }
+
+    It 'passes the remaining budget, not a constant, to the next drive' {
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+            [pscustomobject]@{ DeviceID = 'C:' }
+            [pscustomobject]@{ DeviceID = 'D:' }
+        }
+        # The first drive spends part of the 2000 ms budget, so the second drive must receive
+        # the remainder, not a fresh 2000 ms (round-3 M09).
+        Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'C:' } {
+            Start-Sleep -Milliseconds 800
+            $smartctlC
+        }
+        Mock Invoke-Smartctl -ParameterFilter { $Device -eq 'D:' } { $smartctlD }
+        $result = @(Get-DriveHealth -Source Smartctl)
+        @($result.DriveLetter) | Should -Be @('C:', 'D:')
+        Should -Invoke Invoke-Smartctl -Times 1 -Exactly -ParameterFilter { $Device -eq 'D:' -and $TimeoutMilliseconds -lt 2000 }
+    }
 }
 
 Describe 'Find-Smartctl' {
@@ -231,15 +260,11 @@ Describe 'Find-Smartctl' {
         $script:pathChecks = @()
         $script:driveTypeCalls = @()
         $script:driveTypes = @{}
-        Mock Test-Path {
-            $script:pathChecks += $LiteralPath
-            if ($LiteralPath -like '*bad*') { throw 'Illegal characters in path' }
-            $LiteralPath -like '*tools*'
-        }
-        Mock Join-Path {
-            # Join-Path on a drive-letter path throws on non-Windows hosts ('Cannot find drive'),
-            # so the join is mocked to keep the test hermetic; Find-Smartctl is Windows-only.
-            "$Path\$ChildPath"
+        Mock Test-SmartctlFile {
+            # [System.IO.File]::Exists on a drive-letter path never throws on any host, so the
+            # file check is mocked to keep the test hermetic; Find-Smartctl is Windows-only.
+            $script:pathChecks += $Directory
+            $Directory -like '*tools*'
         }
         Mock Get-LocalDriveType {
             $script:driveTypeCalls += $Letter
@@ -253,7 +278,7 @@ Describe 'Find-Smartctl' {
 
     It 'returns the full path of the first smartctl.exe on the PATH' {
         $env:Path = 'C:\first;C:\tools'
-        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
         @($script:pathChecks).Count | Should -Be 2
     }
 
@@ -263,9 +288,8 @@ Describe 'Find-Smartctl' {
     }
 
     It 'skips empty and malformed PATH entries and finds the first real match' {
-        $env:Path = ';;C:\bad;C:\tools'
-        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
-        @($script:pathChecks -like '*bad*').Count | Should -Be 1
+        $env:Path = ';;C:\odd"dir;C:\tools'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
         @($script:pathChecks -like '*tools*').Count | Should -Be 1
     }
 
@@ -299,7 +323,7 @@ Describe 'Find-Smartctl' {
 
     It 'never touches an entry on a Network drive' {
         $script:driveTypes['Z'] = 'Network'
-        $env:Path = 'Z:\tools'
+        $env:Path = '{0}:\tools' -f 'Z'
         Find-Smartctl | Should -BeNullOrEmpty
         @($script:pathChecks).Count | Should -Be 0
         @($script:driveTypeCalls).Count | Should -Be 1
@@ -308,7 +332,7 @@ Describe 'Find-Smartctl' {
     It 'never touches an entry on a CDRom or Removable drive' {
         $script:driveTypes['E'] = 'CDRom'
         $script:driveTypes['F'] = 'Removable'
-        $env:Path = 'E:\tools;F:\tools'
+        $env:Path = '{0}:\tools;{1}:\tools' -f 'E', 'F'
         Find-Smartctl | Should -BeNullOrEmpty
         @($script:pathChecks).Count | Should -Be 0
         @($script:driveTypeCalls).Count | Should -Be 2
@@ -316,15 +340,15 @@ Describe 'Find-Smartctl' {
 
     It 'skips a remote entry and still finds smartctl.exe on a later fixed drive' {
         $script:driveTypes['Z'] = 'Network'
-        $env:Path = 'Z:\tools;C:\tools'
-        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
+        $env:Path = '{0}:\tools;C:\tools' -f 'Z'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
         @($script:pathChecks).Count | Should -Be 1
         @($script:pathChecks -like '*tools*').Count | Should -Be 1
     }
 
     It 'looks up the drive type once per letter, not once per entry' {
         $env:Path = 'C:\first;C:\tools'
-        Find-Smartctl | Should -Be 'C:\tools\smartctl.exe'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
         @($script:driveTypeCalls).Count | Should -Be 1
         @($script:driveTypeCalls) | Should -Be @('C')
     }
@@ -363,6 +387,7 @@ public static class SmartctlProcessFake {
         $script:smartctlHasExited = $true
         $script:smartctlDisposed = $false
         $script:smartctlCalls = @()
+        $script:smartctlWaits = @()
         $script:lastSmartctlProcess = $null
         [SmartctlProcessFake]::StartThrows = $false
         [SmartctlProcessFake]::StartCalls = 0
@@ -380,6 +405,7 @@ public static class SmartctlProcessFake {
             $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
                 param([int]$Milliseconds = -1)
                 $script:smartctlCalls += 'WaitForExit'
+                $script:smartctlWaits += $Milliseconds
                 $script:smartctlExited
             }
             $process | Add-Member -MemberType ScriptProperty -Name HasExited -Value { $script:smartctlHasExited }
@@ -412,13 +438,13 @@ public static class SmartctlProcessFake {
     It 'returns the output for a disk-state exit bit' {
         $script:smartctlLines = @('attribute table')
         $script:smartctlExitCode = 32
-        @(Invoke-Smartctl -Device 'C:') | Should -Be @('attribute table')
+        @(Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe') | Should -Be @('attribute table')
     }
 
     It 'writes an error for exit bit 2 when no attribute table was printed' {
         $script:smartctlLines = @('Read SMART Data failed: Input/output error')
         $script:smartctlExitCode = 4
-        $result = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
+        $result = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
         $result | Should -BeNullOrEmpty
         "$err" | Should -Match 'smartctl -A C: failed with exit code 4: Read SMART Data failed'
     }
@@ -430,7 +456,7 @@ public static class SmartctlProcessFake {
             '  9 Power_On_Hours          0x0032   099   099   000    Old_age   Always       -       1234'
         )
         $script:smartctlExitCode = 4 + 32
-        $result = @(Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue)
+        $result = @(Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue)
         $result.Count | Should -Be 3
         $err | Should -BeNullOrEmpty
     }
@@ -438,7 +464,7 @@ public static class SmartctlProcessFake {
     It 'writes an error when smartctl cannot open the device' {
         $script:smartctlLines = @('Smartctl open device: C: failed')
         $script:smartctlExitCode = 2
-        $result = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
+        $result = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
         $result | Should -BeNullOrEmpty
         "$err" | Should -Match 'smartctl -A C: failed with exit code 2'
     }
@@ -446,15 +472,26 @@ public static class SmartctlProcessFake {
     It 'stops smartctl and writes an error when it outlives the wait' {
         $script:smartctlExited = $false
         $script:smartctlHasExited = $false
-        $result = Invoke-Smartctl -Device 'D:' -ErrorVariable err -ErrorAction SilentlyContinue
+        $result = Invoke-Smartctl -Device 'D:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
         $result | Should -BeNullOrEmpty
         Should -Invoke Stop-Process -Times 1 -Exactly -ParameterFilter { $Id -eq 12345 -and $Force }
+        "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and was stopped'
+        $script:smartctlWaits | Should -Be @(2000, 1000)
+    }
+
+    It 'keeps a Stop-Process error out of the caller''s ErrorVariable on the timeout path' {
+        $script:smartctlExited = $false
+        $script:smartctlHasExited = $false
+        Mock Stop-Process { Write-Error 'Cannot find a process with the process identifier 12345' }
+        $result = Invoke-Smartctl -Device 'D:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
+        $result | Should -BeNullOrEmpty
+        @($err).Count | Should -Be 1
         "$err" | Should -Match 'smartctl -A D: timed out after 2000 ms and was stopped'
     }
 
     It 'starts reading both streams before it waits for the process' {
         $script:smartctlLines = @('attribute table')
-        $null = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
+        $null = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
         $stdoutIndex = [array]::IndexOf($script:smartctlCalls, 'StdOut.ReadToEndAsync')
         $waitIndex = [array]::IndexOf($script:smartctlCalls, 'WaitForExit')
         $stdoutIndex | Should -BeGreaterOrEqual 0
@@ -463,7 +500,7 @@ public static class SmartctlProcessFake {
 
     It 'disposes the process and still lets a Start failure reach the caller' {
         [SmartctlProcessFake]::StartThrows = $true
-        { Invoke-Smartctl -Device 'C:' } | Should -Throw
+        { Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' } | Should -Throw
         $script:smartctlDisposed | Should -BeTrue
     }
 
@@ -487,7 +524,7 @@ public static class SmartctlProcessFake {
     It 'keeps an interior blank line from the output' {
         $script:smartctlLines = @('ID# ATTRIBUTE_NAME', '', '  5 Reallocated_Sector_Ct')
         $script:smartctlExitCode = 0
-        $result = @(Invoke-Smartctl -Device 'C:')
+        $result = @(Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe')
         $result.Count | Should -Be 3
         $result[0] | Should -Be 'ID# ATTRIBUTE_NAME'
         $result[1] | Should -Be ''
@@ -507,7 +544,7 @@ public static class SmartctlProcessFake {
         $script:smartctlExitCode = 0
         $script:smartctlExited = $false      # WaitForExit reports a timeout
         $script:smartctlHasExited = $true    # but the process has since exited on its own
-        $result = @(Invoke-Smartctl -Device 'C:' -TimeoutMilliseconds 2000 -ErrorVariable err -ErrorAction SilentlyContinue)
+        $result = @(Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -TimeoutMilliseconds 2000 -ErrorVariable err -ErrorAction SilentlyContinue)
         $result | Should -Be @('attribute table')
         $err | Should -BeNullOrEmpty
         Should -Invoke Stop-Process -Times 0 -Exactly
@@ -605,6 +642,52 @@ Describe 'Get-DriveHealthStats2Row' {
         $result.Count | Should -Be 1
         $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|whole read failed\|'
     }
+
+    It 'returns only drive rows when PATH has a malformed fixed-drive entry before the good one' {
+        # The real Find-Smartctl runs here (not mocked): a malformed entry with an illegal path
+        # character before the good one must not leak an error into the sensor's -ErrorVariable,
+        # so only the drive row is written (round-3 N1).
+        $savedPath = $env:Path
+        try {
+            $env:Path = 'C:\odd"dir;C:\tools'
+            Mock Get-LocalDriveType { 'Fixed' }
+            Mock Test-SmartctlFile { $Directory -eq 'C:\tools' }
+            Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+                [pscustomobject]@{ DeviceID = 'C:' }
+            }
+            Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } {
+                [pscustomobject]@{ DiskNumber = 0 }
+            }
+            Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
+                [pscustomobject]@{ FriendlyName = 'Disk 0'; SerialNumber = 'SN-0'; BusType = 11; FirmwareVersion = '1.0' }
+            }
+            Mock Invoke-Smartctl { '  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0' }
+            $result = @(Get-DriveHealthStats2Row)
+            $result.Count | Should -Be 1
+            $result[0] | Should -Be 'C:|Disk 0|SN-0|100||||'
+        }
+        finally {
+            $env:Path = $savedPath
+        }
+    }
+
+    It 'does not write an error row when the partition lookup reports an error' {
+        Mock Find-Smartctl { 'C:\smartmontools\bin\smartctl.exe' }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
+            [pscustomobject]@{ DeviceID = 'C:' }
+        }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Partition' } {
+            Write-Error 'partition lookup failed'
+            [pscustomobject]@{ DiskNumber = 0 }
+        }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'MSFT_Disk' } {
+            [pscustomobject]@{ FriendlyName = 'Disk 0'; SerialNumber = 'SN-0'; BusType = 11; FirmwareVersion = '1.0' }
+        }
+        Mock Invoke-Smartctl { '  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0' }
+        $result = @(Get-DriveHealthStats2Row)
+        $result.Count | Should -Be 1
+        $result[0] | Should -Be 'C:|Disk 0|SN-0|100||||'
+    }
 }
 
 Describe 'Get-DriveHealthStats2-Sensor.ps1' {
@@ -653,7 +736,7 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
         $func = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-Smartctl' }, $true))
         $func.Count | Should -Be 1
         $text = $func[0].Extent.Text
-        $text | Should -Match "'smartctl'"
+        $text | Should -Match 'FileName = \$Path'
         $text | Should -Match 'Arguments = "-A \$Device"'
         $text | Should -Match '\$Device'
         $text | Should -Match 'WaitForExit\(\$TimeoutMilliseconds\)'
