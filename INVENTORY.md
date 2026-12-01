@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (188 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (194 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -32,11 +32,11 @@ manifest but have no file in this repository, so the module as committed is inco
 
 | Decision | Files |
 |---|---|
-| keep | 166 |
+| keep | 172 |
 | fix | 4 |
 | retire | 17 |
 | move | 1 |
-| total | 188 |
+| total | 194 |
 
 ## Inventory
 
@@ -230,3 +230,9 @@ manifest but have no file in this repository, so the module as committed is inco
 | `Sensors/HasWirelessAdapter.ps1` | reports whether the machine has a Wi-Fi adapter | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Sensors/System/MIGPendingRebootforTanium-Sensor.ps1` | reports pending reboot state (the classic Get-PendingReboot function) | sensor | yes | Complete | 5.1-only Get-WmiObject/[WMIClass]; Sysnative relaunch (documented pattern); runs on 5.1 | keep |
 | `Sensors/Test-InternetConnection-Sensor.ps1` | tests for an internet connection using the Windows NCSI probe settings | sensor | yes | Complete | none found | keep |
+| `Tools/Hooks/GitHooks.psm1` | shared helpers for the git hooks: raw git output, staged PowerShell files, the pinned PSScriptAnalyzer, and byte decoding | repository tooling | no | n/a (module file) | targets PowerShell 7 only (the hook runtime), not 5.1 | keep |
+| `Tools/Hooks/pre-commit.ps1` | pre-commit hook logic: encoding, formatting and analyzer checks on the staged PowerShell files (-Fix rewrites) | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (run by the shim with pwsh) | keep |
+| `Tools/Hooks/pre-push.ps1` | pre-push hook logic: runs the .gates.toml steps (or the Pester suite directly when gate-runner is absent) before a push | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (run by the shim with pwsh) | keep |
+| `Tools/Install-GitHooks.ps1` | installs, or with -Uninstall removes, the pre-commit and pre-push shims in this clone's hooks directory; opt-in | repository tooling | no | missing NOTES | PowerShell 7 only (the shims call pwsh) | keep |
+| `Tools/Invoke-PesterGate.ps1` | runs the repository Pester suite the way the local gate does | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (the gate runs pwsh) | keep |
+| `Tools/Test-TrackedCharacters.ps1` | rejects emoji and search-hostile characters in tracked files, honoring the .emoji-allow.toml exclusions | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
