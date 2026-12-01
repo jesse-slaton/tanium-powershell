@@ -312,8 +312,18 @@ it. Shared code reaches a sensor in one of two ways:
 
 Keep shared code in sensors to small, stable, read-only helpers. Sensors do not log.
 
+Code from powershell-utilities is held to a stricter rule than R-15 and this one,
+decided in #55, and it covers packages (R-15) as well as sensors. Endpoint code never
+imports a powershell-utilities module, even one already on the endpoint. It inlines
+the function it calls and every private helper that function reaches, with the code
+unchanged (help may be shortened), and its `.NOTES` names each source file:
+`Imported from jesse-slaton/powershell-utilities at <full 40-character sha>, from <file>[, <file>].`
+Reopen this only when #69 confirms module import from sensors and `TPowershell.exe`
+and a signed, versioned module install package exists.
+
 Checked by review (the #68 build step and CI stale-copy failure, and the #69 host
-confirmation, are not yet landed).
+confirmation, are not yet landed). Reviewers check that an import from powershell-utilities
+carries the provenance line.
 
 ## Sensors
 
