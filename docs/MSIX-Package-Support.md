@@ -111,12 +111,17 @@ Located in `Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1`
 3. Parses XML to extract `Identity.Version` attribute
 4. Returns version string (e.g., "11.2507.26.0")
 
-**MSI Extraction** (requires `Install-Module MSI`):
+**MSI Extraction** (requires the `MSI` module; see the install note below):
 ```powershell
 Import-Module MSI
-$msiInfo = Get-MSIFileInformation -Path $InstallerPath
-return $msiInfo.ProductVersion
+$props = Get-MSIProperty -LiteralPath $InstallerPath
+return ($props | Where-Object { $_.Property -eq 'ProductVersion' } | Select-Object -First 1).Value
 ```
+
+The module's only Gallery release is a prerelease. Windows PowerShell 5.1 ships
+PowerShellGet 1.0, which cannot install it; install it from PowerShell 7 with
+`Install-PSResource MSI -Prerelease`. On 5.1 the module is therefore usually absent, and the
+version lookup warns and returns nothing.
 
 ## CI/CD Pipeline Integration
 
