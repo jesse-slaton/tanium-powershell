@@ -49,7 +49,8 @@ directories.
 Install-Module PSScriptAnalyzer, Pester -Scope CurrentUser -Force
 
 # For specific scripts, you may also need (see EXTERNAL_REPOS.txt):
-# Install-Module PSSQLite, MSCatalogLTS -Scope CurrentUser
+# Install-Module PSSQLite -RequiredVersion 1.1.0 -Scope CurrentUser
+# Install-Module MSCatalogLTS -RequiredVersion 2.1.0.2 -Scope CurrentUser
 # Install-Module MSI -RequiredVersion 3.3.4-g8054ce9b13 -AllowPrerelease -Scope CurrentUser
 ```
 
