@@ -1,4 +1,4 @@
-# NOTE: requires the external repo ServiceNow (see EXTERNAL_REPOS.txt)
+# NOTE: calls the ServiceNow REST API, a web service (not a repository); see INVENTORY.md.
 
 <#
 .SYNOPSIS

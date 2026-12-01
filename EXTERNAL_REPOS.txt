@@ -1,33 +1,42 @@
-# External Repositories - Manual Action Required
+# External dependencies
 
-This file lists external repositories that need to be forked/starred on GitHub.
+Only things a tracked script loads at runtime, plus the tools the workflows and the local gate
+invoke. Built from Import-Module, Install-Module hints and #Requires in the tree and from the
+workflow and gate configuration, not from the old fork-and-star list. Verified 2026-12-01.
+Every row cites a file that uses it; nothing is listed on trust.
 
-Generated: 2025-10-14 16:43:25
+## PowerShell modules (PowerShell Gallery)
 
-## Action Items
+| Name | Source | Why it is needed | Version | Used by |
+|---|---|---|---|---|
+| PSSQLite | PSGallery | Invoke-SqliteQuery for the Tanium Client Deploy databases. Every caller guards with Test-Command and warns instead of failing, so a host without the module does not break the package | pinned 1.1.0 (2020-05-18) | the 15 scripts that call Invoke-SqliteQuery (find them with: git grep -l Invoke-SqliteQuery) |
+| MSCatalogLTS | PSGallery | Windows Update Catalog lookup and download URLs; the calling script also dot-sources the module's private Get-UpdateLinks.ps1, so the pin matters | pinned to version 2.1.0.2 | Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1 |
+| MSI | PSGallery | reads a package's ProductVersion for Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1, which uses Get-MSIProperty. The only Gallery release is a prerelease: PowerShellGet on Windows PowerShell 5.1 cannot install it, so install from PowerShell 7 with Install-PSResource MSI -Prerelease. Without the module the lookup warns and returns nothing | pinned 3.3.4-g8054ce9b13 (prerelease, 2020-02-17, unmaintained) | Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1 |
 
-1. Fork the following repositories to your GitHub account
-2. Star the original repositories for updates
-3. Document any local modifications in your forks
+## Development and CI only
 
-## Repositories
+| Name | Source | Version | Used by |
+|---|---|---|---|
+| Pester | PSGallery | pinned 5.6.1 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| PSScriptAnalyzer | PSGallery | pinned 1.23.0 | Tests/Install-TestDependencies.ps1, .github/workflows/test.yml |
+| gitleaks | GitHub release | pinned 8.30.1 | .github/workflows/gitleaks.yml |
+| zizmor | GitHub release | pinned 1.33.1 | .github/workflows/test.yml |
+| actionlint | GitHub release | pinned 1.7.12 in CI; unpinned and skip-when-absent in the local gate | .github/workflows/test.yml, .gates.toml |
 
-### Port_Authority
-- Original: (Check EXTERNAL_DEPENDENCIES.md for URL)
-- Status: [ ] Forked [ ] Starred
+## External repositories
 
-### Windows-Secure-Host-Baseline
-- Original: https://github.com/nsacyber/Windows-Secure-Host-Baseline
-- Status: [ ] Forked [ ] Starred
+None. No tracked script clones or loads another repository.
 
-## Required PowerShell Modules
+## Removed
 
-See EXTERNAL_DEPENDENCIES.md for full list of required modules:
-- ActiveDirectory
-- LidarrPS
-- AWSPowerShell
-- TaniumClient
-- GroupPolicy
-- PSWindowsUpdate
+- Windows-Secure-Host-Baseline: archived upstream, loaded or cloned by no tracked script. Two
+  one-time packages still print its name into generated text; they are flagged for the M4 inventory
+  in INVENTORY-FOLLOWUPS.md and are not dependencies.
+- Port_Authority, ActiveDirectory, GroupPolicy, LidarrPS, AWSPowerShell, PSWindowsUpdate: not used by any tracked script.
+- Pointer to EXTERNAL_DEPENDENCIES.md: the file does not exist.
 
-Install with: Install-Module <ModuleName> -Scope CurrentUser
+## Not dependencies
+
+No baseline scan tool (STIG or CIS) is a dependency: no tracked script uses one. Endpoint
+benchmark scanning is Tanium Comply's job, if the tenant is licensed for it. Choosing a general
+Windows baseline audit tool is tracked in jesse-slaton/powershell-utilities#215, not here.

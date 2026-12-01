@@ -1014,6 +1014,24 @@ script is handled by the move part and gets its tests in the destination reposit
 - The full Pester suite passes, including the new tests.
 
 
+## M4 flags: archived-baseline references (issue #30)
+
+Two retire rows carry stale references to the archived Windows-Secure-Host-Baseline repository (and to
+other repositories and modules no script uses). Each got a `# NOTE (M4 inventory, #30)` header line;
+their generated text is left as is because both are retired by the archive parts above. Line ranges
+below are at the commit that added the notes.
+
+- `Packages/General/Generate-InventoryReports-Package.ps1`: header lines 1-4 name the repositories
+  (lines 2-3 list Windows-Secure-Host-Baseline); lines 353-358 and 419 emit baseline text into a
+  generated EXTERNAL_DEPENDENCIES.md that this repository does not contain.
+- `Packages/General/Implement-Reorganization-Package.ps1`: header lines 1-4 name Windows-Secure-Host-Baseline
+  and LidarrPS; `-ExternalReposPath` defaults to `$HOME\repos`; lines 1023-1059 write a stale
+  EXTERNAL_REPOS.txt template that includes a `$ExternalReposPath\Windows-Secure-Host-Baseline` path;
+  line 1084 writes an `Install-Module ActiveDirectory, LidarrPS, AWSPowerShell` hint into a generated README.
+
+Acceptance: when the archive part removes these two files, no references to them remain outside
+`ARCHIVED.md`, `INVENTORY.md` and this file.
+
 ## Move parts (out of this repository)
 
 ### Move part 1 of 1

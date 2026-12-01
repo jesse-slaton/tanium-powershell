@@ -354,7 +354,10 @@ function Find-IdentifierFinding {
         if ($SkipCheck -notcontains 'ipv4') {
             foreach ($m in [regex]::Matches($line, '(?<![0-9.])(?<a>(?:0|[1-9][0-9]{0,2}))\.(?<b>(?:0|[1-9][0-9]{0,2}))\.(?<c>(?:0|[1-9][0-9]{0,2}))\.(?<d>(?:0|[1-9][0-9]{0,2}))(?![0-9])(?!\.[0-9])')) {
                 # A candidate right after a version keyword is a version number, not an address.
-                if ($line.Substring(0, $m.Index) -match '(?i)version[\s:=]*\z') { continue }
+                # Tolerate a quote or a variable-assignment tail between the keyword and the
+                # number, as in "$ModuleVersion = '2.1.0.2'", which is how a pinned version is
+                # usually written in PowerShell.
+                if ($line.Substring(0, $m.Index) -match "(?i)version[\s:=]*(['`"]|\z)") { continue }
                 $octets = @($m.Groups['a'].Value, $m.Groups['b'].Value, $m.Groups['c'].Value, $m.Groups['d'].Value)
                 if (@($octets | Where-Object { [int]$_ -gt 255 }).Count -gt 0) { continue }
                 if (-not (Test-IpAllowed -Address ($octets -join '.') -Allowance $Allowance)) {
