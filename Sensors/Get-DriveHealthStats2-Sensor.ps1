@@ -68,10 +68,11 @@
     endpoint case, Get-Command took about 2.8 s (2860, 2704, 2899 ms) because a missing
     command scans every module, and a direct PATH scan took about 0.17-0.26 s (261, 170,
     185 ms); the whole sensor measured about 345 ms median with smartctl absent (range
-    339-386 ms) and about 1272 ms with it present (range 1160-1443 ms). On slow storage the
-    sensor can exceed the R-18 1000 ms budget;
-    moving the R-30 package-plus-sensor split to its own issue is tracked in #159, and a
-    Python port of this sensor is being evaluated in #160.
+    339-386 ms) and about 1272 ms with it present (range 1160-1443 ms). So on the 32-bit
+    host this sensor does NOT meet R-18 (under 1000 ms) when smartctl is installed, even on
+    healthy storage; most of the time is the two Storage CIM lookups per drive. Bringing it
+    under 1000 ms (an R-30 package-plus-sensor split or an in-box SMART source) is #159, and
+    a Python port is being evaluated in #160.
 
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/FileSystem/Get-DriveHealthStats2-Sensor.ps1, Modules/StorageHealth/Public/Get-DriveHealth.ps1, Modules/StorageHealth/Private/StorageHealthHelpers.ps1.
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with

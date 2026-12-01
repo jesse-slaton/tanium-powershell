@@ -313,6 +313,15 @@ Describe 'Find-Smartctl' {
         @($script:pathChecks -like '*tools*').Count | Should -Be 1
     }
 
+    # Windows only: '|' is an invalid path character on .NET Framework and .NET on Windows,
+    # but not on macOS or Linux, where only NUL is (and NUL cannot survive in $env:Path). '"' is
+    # invalid only on .NET Framework, so it would not exercise the guard on PowerShell 7.
+    It 'never probes a PATH entry holding a character Windows rejects' -Skip:([System.Environment]::OSVersion.Platform -ne 'Win32NT') {
+        $env:Path = 'C:\odd|dir;C:\tools'
+        Find-Smartctl | Should -Be ([System.IO.Path]::Combine('C:\tools', 'smartctl.exe'))
+        @($script:pathChecks) | Should -Be @('C:\tools')
+    }
+
     It 'never touches a UNC entry' {
         $env:Path = '\\server\share'
         Find-Smartctl | Should -BeNullOrEmpty
