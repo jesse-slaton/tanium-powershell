@@ -62,7 +62,9 @@ Install-Module PSScriptAnalyzer, Pester -Scope CurrentUser -Force
 
 ### External Repositories
 
-Some scripts depend on external repositories. See `EXTERNAL_REPOS.txt` for:
+Some scripts depend on external repositories. `EXTERNAL_REPOS.txt` is the dependency list, and it
+is being rebuilt from the real dependencies in #30; until that lands it still carries entries the
+repository no longer uses. It is meant to record:
 - Repositories to fork/star
 - Installation instructions
 - Local path requirements
@@ -155,7 +157,6 @@ call: an automated agent must fix the failure instead.
 ## Documentation
 
 - [DOCUMENTATION_STANDARDS.md](./DOCUMENTATION_STANDARDS.md) - required patterns for every script
-- [EXTERNAL_REPOS.txt](./EXTERNAL_REPOS.txt) - external repositories some scripts depend on
 - [ARCHIVED.md](./ARCHIVED.md) - retired scripts, and how to restore one
 - `docs/` - hand-written design notes plus the per-script pages generated from the tree; what
   becomes of those generated pages is tracked in #23

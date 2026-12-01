@@ -84,9 +84,8 @@ The repository owner requires assistance with:
 
 ## Where the Work Is
 Each milestone has an epic listing its sub-issues, and the roadmap is #5. M1 repo hygiene and test
-foundation is #20; its open items are the stale references in these documents (#21), the fate of
-the generated `docs/` pages (#23), the provenance audit of vendored code (#29) and the dependency
-list (#30).
+foundation is #20; what remains there is the fate of the generated `docs/` pages (#23), the
+provenance audit of vendored code (#29) and the dependency list (#30).
 
 ---
 Last Updated: 2026-12-01
