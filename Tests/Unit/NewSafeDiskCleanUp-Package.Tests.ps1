@@ -19,4 +19,20 @@ Describe 'NewSafeDiskCleanUp-Package.ps1 Tests' {
             $parse.ErrorCount | Should -Be 0 -Because ($parse.Errors -join '; ')
         }
     }
+
+    Context 'Folder creation' {
+        It 'creates the folder, tolerating an existing one, before Start-Transcript runs' {
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
+            $commands = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+            $make = @($commands | Where-Object {
+                    $_.GetCommandName() -eq 'New-Item' -and $_.Extent.Text -match '-ItemType\s+Directory' -and $_.Extent.Text -match '\$LogPath'
+                })
+            $make.Count | Should -BeGreaterOrEqual 1 -Because 'the folder must be created explicitly'
+            $make[0].Extent.Text | Should -Match '-Force' -Because 'an existing folder must not fail'
+            $first = @($commands | Where-Object { $_.GetCommandName() -eq 'Start-Transcript' })[0]
+            $first | Should -Not -BeNullOrEmpty
+            $make[0].Extent.StartOffset | Should -BeLessThan $first.Extent.StartOffset
+        }
+    }
 }

@@ -35,7 +35,12 @@
 .PARAMETER ManufacturerCsvPath
     Optional CSV of EDID manufacturer codes with '#Fields:ID' and 'Manufacturer'
     columns. Used only when the file exists. Defaults to
-    C:\DesktopSupportTools\Dictionaries\edid_manufacturers.csv.
+    C:\<VendorName>\Dictionaries\edid_manufacturers.csv, where VendorName defaults to
+    Tanium-Utilities. An endpoint that keeps the file under a different folder name uses it
+    only if you pass that name as -VendorName (or the full path as -ManufacturerCsvPath).
+
+.PARAMETER VendorName
+    Folder name, under the root of the C drive, for the manufacturer dictionary. Defaults to Tanium-Utilities.
 
 .EXAMPLE
     .\Get-AttachedMonitorInfo-Sensor.ps1
@@ -101,7 +106,9 @@ param (
     [ValidateSet('Object', 'Delimited')]
     [string]$OutputFormat = 'Object',
 
-    [string]$ManufacturerCsvPath = 'C:\DesktopSupportTools\Dictionaries\edid_manufacturers.csv'
+    [string]$VendorName = 'Tanium-Utilities',
+
+    [string]$ManufacturerCsvPath = "C:\$VendorName\Dictionaries\edid_manufacturers.csv"
 )
 
 begin {

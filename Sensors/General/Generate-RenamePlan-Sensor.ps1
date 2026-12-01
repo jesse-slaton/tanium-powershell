@@ -8,15 +8,21 @@
     - Sensors: Get-<Noun>-Sensor.ps1 or Test-<Noun>-Sensor.ps1
     - Packages: <Verb>-<Noun>-Package.ps1
     - Client Management: <Verb>-TaniumClient<Noun>-<Type>.ps1
+
+.PARAMETER InventoryCsv
+    The inventory file to read. Defaults to INVENTORY.csv in the current directory.
+
+.PARAMETER OutputCsv
+    Where the rename plan is written. Defaults to RENAME_PLAN.csv in the current directory.
 #>
 
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$InventoryCsv = "D:\Dev\PowerShell-Projects\INVENTORY.csv",
+    [string]$InventoryCsv = (Join-Path (Get-Location).Path "INVENTORY.csv"),
 
     [Parameter()]
-    [string]$OutputCsv = "D:\Dev\PowerShell-Projects\RENAME_PLAN.csv"
+    [string]$OutputCsv = (Join-Path (Get-Location).Path "RENAME_PLAN.csv")
 )
 
 Write-Host "Loading inventory data..." -ForegroundColor Cyan

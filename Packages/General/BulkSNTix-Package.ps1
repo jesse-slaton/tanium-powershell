@@ -1,13 +1,65 @@
-# NOTE: Requires external repo at D:\dev\repos\ServiceNow
-# Original repo: https://git.example.com/sydlexius/ServiceNow.git
+# NOTE: requires the external repo ServiceNow (see EXTERNAL_REPOS.txt)
+
+<#
+.SYNOPSIS
+    Creates ServiceNow incident tickets in bulk from a feed file.
+
+.DESCRIPTION
+    Reads a comma-separated feed file (client name, machine name, user name, location) and
+    creates one incident per row through the ServiceNow REST API. The tenant names and the
+    mail server are not stored in this script: pass them as parameters or set the matching
+    environment variables.
+
+.PARAMETER ServiceNowInstance
+    Production tenant name, the first label of https://<name>.service-now.com. Defaults to
+    the SERVICENOW_INSTANCE environment variable (for example, "example").
+
+.PARAMETER ServiceNowStageInstance
+    Stage tenant name. Defaults to the SERVICENOW_STAGE_INSTANCE environment variable
+    (for example, "example-dev").
+
+.PARAMETER SmtpServer
+    Mail server used to send the ticket list. Defaults to the SERVICENOW_SMTP_SERVER
+    environment variable (for example, "smtp.example.com").
+
+.PARAMETER FeedFile
+    The feed file. Defaults to ServiceNowTicketFeed.csv next to this script.
+
+.EXAMPLE
+    .\BulkSNTix-Package.ps1 -ServiceNowInstance example -ServiceNowStageInstance example-dev -SmtpServer smtp.example.com
+#>
+[CmdletBinding()]
+param(
+    [string]$ServiceNowInstance = $env:SERVICENOW_INSTANCE,
+    [string]$ServiceNowStageInstance = $env:SERVICENOW_STAGE_INSTANCE,
+    [string]$SmtpServer = $env:SERVICENOW_SMTP_SERVER,
+    [string]$FeedFile = (Join-Path $PSScriptRoot 'ServiceNowTicketFeed.csv')
+)
 
 Clear-Host
 
 $U_EMAIL  = "<user@example.com>"
-$USER_SID = "<SNOW_SYS_ID>"        # JDOE
-$USER_LOC = "<SNOW_SYS_ID>"        # 100-HQ-CA-Site
-$CI       = "<SNOW_SYS_ID>"        # CI
+$USER_SID = "<SNOW_SYS_ID>"        # your user sys_id
+$USER_LOC = "<SNOW_SYS_ID>"        # your location sys_id
+$CI       = "<SNOW_SYS_ID>"        # your CI sys_id
 #$ITIL     = "user@example.com"  #
+
+function Get-ServiceNowTableUri {
+    # The tenant label becomes the host of every request, so it must be one DNS label: letters,
+    # digits and hyphens only. A dot, slash, at sign, colon or anything else could redirect the
+    # credentials to another host or path.
+    param ([string]$Instance, [string]$ParameterName)
+    if ($Instance -notmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z') {
+        throw "$ParameterName is not a valid tenant name: use the first label only (letters, digits and hyphens, no dots, slashes, at signs or colons)."
+    }
+    return "https://$Instance.service-now.com/api/now/table/incident"
+}
+
+function Get-NoMailWarning {
+    # A count, never the ticket identifiers, so a CI or endpoint log carries none.
+    param ([int]$TicketCount)
+    return "No mail server: pass -SmtpServer or set SERVICENOW_SMTP_SERVER. $TicketCount ticket(s) were created; the ticket list is not mailed."
+}
 
 #region Feed File Check
 Write ""
@@ -17,12 +69,12 @@ Write-Host -ForegroundColor Yellow "     The format of the feed csv file should 
 Write-Host "          Client Name, Machine Name, UserName, Location"
 Write ""
 Write-Host -ForegroundColor Yellow  "     For Example:"
-Write-Host "          Tanium, CABIDS65243TL, NFuentes, CA100-Site"
+Write-Host "          ClientName, HOST01, jdoe, SITE01"
 Write ""
 Write-Host -ForegroundColor RED "  *NOTE*  Service Now Ticket caller is John Doe unless the script is changed manually!!!"
 Write ""
 
-$csvfile  = "C:\DesktopSupportTools\ServiceNowTicketFeed.csv"
+$csvfile  = $FeedFile
 
 IF (Test-Path $csvfile) {
     Write-Host -ForegroundColor CYAN "          SUCCESS:  Feed file found, continuing in 5 seconds..."
@@ -54,8 +106,16 @@ switch($opt) {
     0 {
         Write ""
         Write-Host -ForegroundColor Yellow "     STAGE Selected..."
-        $AGROUP   = "<SNOW_SYS_ID>"        # DESKTOP SUPPORT
-        $uri = "https://contosodev.service-now.com/api/now/table/incident"
+        $AGROUP   = "<SNOW_SYS_ID>"        # your ticket-group sys_id
+        if (-not $ServiceNowStageInstance) {
+            Write-Error "No stage tenant: pass -ServiceNowStageInstance or set SERVICENOW_STAGE_INSTANCE."
+            [Environment]::Exit(97)
+        }
+        try { $uri = Get-ServiceNowTableUri -Instance $ServiceNowStageInstance -ParameterName '-ServiceNowStageInstance' }
+        catch {
+            Write-Error $_.Exception.Message
+            [Environment]::Exit(95)
+        }
         Write ""
         Write ""
     } 
@@ -63,8 +123,16 @@ switch($opt) {
     1 {
         Write ""
         Write-Host -ForegroundColor Yellow "     PRODUCTION Selected..."
-        $AGROUP   = "<SNOW_SYS_ID>"        # TECHNICAL SUPPORT
-        $uri = "https://contoso.service-now.com/api/now/table/incident"
+        $AGROUP   = "<SNOW_SYS_ID>"        # your ticket-group sys_id
+        if (-not $ServiceNowInstance) {
+            Write-Error "No production tenant: pass -ServiceNowInstance or set SERVICENOW_INSTANCE."
+            [Environment]::Exit(96)
+        }
+        try { $uri = Get-ServiceNowTableUri -Instance $ServiceNowInstance -ParameterName '-ServiceNowInstance' }
+        catch {
+            Write-Error $_.Exception.Message
+            [Environment]::Exit(95)
+        }
         Write ""
         Write ""
     }
@@ -173,12 +241,12 @@ TRY {
         $hash= @{
             "short_description"="[Auto]  PC Hygiene - $snClient";
             "description"="Auto generated Service Now Ticket for Client Remediation  -  $snClient  |  $snPC  |  $snUser  |  $snLoc";
-            "caller_id"="$USER_SID";                 # JDoe
-            "location"="$USER_LOC";                  # 100-HQ-CA-Site
+            "caller_id"="$USER_SID";
+            "location"="$USER_LOC";
             "u_line_of_business"="NA";
             "category"="Installation";       
-            "assignment_group"="$AGROUP";            # TECHNICAL SUPPORT
-            "cmdb_ci"="$CI";                         # MISC SOFTWARE
+            "assignment_group"="$AGROUP";
+            "cmdb_ci"="$CI";
             #"u_itil_watch_list"="$ITIL"
         }
 
@@ -198,7 +266,11 @@ TRY {
     $TO   = $username + " " + $U_EMAIL
     $FROM = $username + " " + $U_EMAIL
     $Date = Get-Date
-    Send-MailMessage -From $FROM -To $TO -Subject "$SNClient Service Now Tix for $Date" -Body "$TICKETLIST" -SmtpServer smtp.corp.contoso.com
+    if (-not $SmtpServer) {
+        Write-Warning (Get-NoMailWarning -TicketCount @($TicketList).Count)
+    } else {
+        Send-MailMessage -From $FROM -To $TO -Subject "$SNClient Service Now Tix for $Date" -Body "$TICKETLIST" -SmtpServer $SmtpServer
+    }
 
     Write ""
     Write ""

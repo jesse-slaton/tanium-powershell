@@ -3,8 +3,15 @@
 # Get-ClientAuthenticationCertsfromJSON.ps1
 #==============================================================
 
-$InputDir = 'C:\DesktopSupportTools\TaniumOutput\'
-$CertJSON = $InputDir + 'ClientAuthenticationCerts.json'
+# State location: files go under C:\<VendorName>. The default VendorName is Tanium-Utilities.
+# An endpoint that already holds files under a different folder name keeps using them only if
+# you pass that name as -VendorName.
+param (
+    [string]$VendorName = 'Tanium-Utilities',
+    [string]$InputDir = "C:\$VendorName\TaniumOutput"
+)
+$CertJSON = Join-Path $InputDir 'ClientAuthenticationCerts.json'
+
 
 Try {
     $JSONFile = ConvertFrom-Json (Get-Content -Path $CertJSON -Raw -ErrorAction Stop)

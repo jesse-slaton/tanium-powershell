@@ -1,0 +1,55 @@
+# Allowlist for Tools/Test-TrackedIdentifiers.ps1 (issue #26).
+#
+# This file lists CLASSES of public things, never a value removed from the tree. The scan rejects
+# the file (exit 2) if a hosts entry is not a reserved domain or one of the public vendors known
+# to the script, or an ips entry is not a documentation range or a known public resolver. To
+# allow a new public vendor, add it to the script (reviewed as code) and then here.
+#
+# A removed or private value is fixed in the source, never listed here. There is no per-line or
+# per-value entry on purpose.
+
+# Suffix patterns: "example.com" matches example.com and every subdomain; "*.invalid" likewise.
+hosts = [
+  # Reserved names (RFC 2606, RFC 6761): they cannot name a real organization.
+  "example.com",
+  "example.org",
+  "example.net",
+  "*.invalid",
+  "*.test",
+  "*.example",
+  "localhost",
+  # Public vendors and services the repository documents as external dependencies.
+  "github.com",
+  "githubusercontent.com",
+  "microsoft.com",
+  "msdn.com",
+  "technet.com",
+  "windowsupdate.com",
+  "aka.ms",
+  "powershellgallery.com",
+  "sysinternals.com",
+  "tanium.com",
+  "adobe.com",
+  "unicode.org",
+  "ip-api.com",
+  "ipify.org",
+  "wmflabs.org",
+]
+
+# RFC 5737 documentation ranges, plus the public DNS resolvers the GeoIP tests use.
+ips = [
+  "192.0.2.0/24",
+  "198.51.100.0/24",
+  "203.0.113.0/24",
+  "8.8.8.8",
+  "8.8.4.4",
+  "1.1.1.1",
+  "1.0.0.1",
+]
+
+# Plain path globs skip the shape checks for matching files (vendored files and test fixtures only).
+# Each needs a one-line reason in a comment above it.
+# Fixture that needs a path on a non-system drive to test drive handling.
+paths = [
+  "Tests/Unit/TaniumFileHash-Package.Tests.ps1",
+]

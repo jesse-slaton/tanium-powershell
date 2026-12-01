@@ -60,7 +60,7 @@ function Get-GeoIP {
     including an IPv6 address or a non-ASCII digit, is rejected before any lookup.
 
     .EXAMPLE
-    Get-GeoIP -IPAddress 96.23.36.24
+    Get-GeoIP -IPAddress 203.0.113.24
 
     .EXAMPLE
     Get-GeoIP -IPAddress 8.8.8.8, 1.1.1.1

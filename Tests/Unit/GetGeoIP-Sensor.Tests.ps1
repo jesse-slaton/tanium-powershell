@@ -35,7 +35,7 @@ Describe 'Get-GeoIP' {
         @{ Address = '8.8.8.8' }
         @{ Address = '0.0.0.0' }
         @{ Address = '255.255.255.255' }
-        @{ Address = '10.0.200.249' }
+        @{ Address = '192.0.2.249' }
     ) {
         $result = Get-GeoIP -IPAddress $Address
         $result.IPAddress | Should -Be $Address
@@ -50,7 +50,7 @@ Describe 'Get-GeoIP' {
         @{ Address = '256.1.1.1' }
         @{ Address = '1.2.3.300' }
         @{ Address = '1.2.3.4.5' }
-        @{ Address = "1.2.3.4`n" }
+        @{ Address = "192.0.2.4`n" }
         @{ Address = '1.2.3' }
         @{ Address = '2001:db8::1' }
         @{ Address = '010.001.0.1' }
@@ -107,9 +107,9 @@ Describe 'Get-GeoIP' {
 
     It 'returns a defined error row when the service reports status fail with HTTP 200' {
         Mock Invoke-RestMethod { [pscustomobject]@{ status = 'fail'; message = 'reserved range' } }
-        $result = Get-GeoIP -IPAddress '10.0.0.1' -WarningAction SilentlyContinue
+        $result = Get-GeoIP -IPAddress '192.0.2.1' -WarningAction SilentlyContinue
         @($result).Count | Should -Be 1
-        $result.IPAddress | Should -Be '10.0.0.1'
+        $result.IPAddress | Should -Be '192.0.2.1'
         $result.Error | Should -Be 'reserved range'
     }
 

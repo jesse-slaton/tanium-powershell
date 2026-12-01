@@ -1,13 +1,20 @@
+# State location: the log folder is C:\<VendorName>\Logs. The default VendorName is
+# Tanium-Utilities. An endpoint that already holds logs under a different folder name keeps
+# using it only if you pass that name as -VendorName; otherwise the script starts a new folder.
 param (
-    [string]$Thoroughness = "normal"
+    [string]$Thoroughness = "normal",
+    [string]$VendorName = "Tanium-Utilities"
 )
 
 # Decode the Thoroughness parameter in case it's URI encoded
 $Thoroughness = [System.URI]::UnescapeDataString($Thoroughness)
 
 $StartTime = Get-Date -Format "yyyy-MM-ddTHH-mm-ss"
-$LogPath = "C:\Contoso\Logs"
+$LogPath = "C:\$VendorName\Logs"
 $LogFile = "$LogPath\NewCleanup_${Thoroughness}_Completed-"
+
+# The log folder does not exist on a clean endpoint, and Start-Transcript does not create it.
+New-Item -ItemType Directory -Path $LogPath -Force | Out-Null
 
 function Get-FreeSpacePercentage {
     $drive = Get-PSDrive C

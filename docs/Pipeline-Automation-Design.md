@@ -41,7 +41,7 @@ Define standard configuration format for bulk package generation:
 # Example: packages.yml
 metadata:
   generatedBy: "Automation Pipeline v1.0"
-  organization: "Contoso Corp"
+  organization: "Example Corp"
   lastUpdated: "2025-01-18"
 
 packages:

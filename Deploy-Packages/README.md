@@ -95,7 +95,7 @@ $msiInfo = Get-MSIFileInformation -Path ".\package.msi"
 # Extract properties
 $ProductCode = $msiInfo.ProductCode      # {GUID}
 $ProductName = $msiInfo.ProductName      # "My Application"
-$ProductVersion = $msiInfo.ProductVersion # "1.2.3.4"
+$ProductVersion = $msiInfo.ProductVersion # "<major.minor.build.revision>"
 $UpgradeCode = $msiInfo.UpgradeCode      # {GUID} - Important!
 ```
 

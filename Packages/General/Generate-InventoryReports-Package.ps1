@@ -1,20 +1,7 @@
-# NOTE: Requires external repo at D:\dev\repos\Windows-Secure-Host-Baseline
-# Original repo: https://git.example.com/sydlexius/Windows-Secure-Host-Baseline.git
-
-# NOTE: Requires external repo at D:\dev\repos\Security-Compliance
-# Original repo: https://git.example.com/sydlexius/Security-Compliance.git
-
-# NOTE: Requires external repo at D:\dev\repos\Port_Authority
-# Original repo: https://github.com/ACK-J/Port_Authority.git
-
-# NOTE: Requires external repo at D:\dev\repos\Legacy-VBScript-Collection
-# Original repo: https://git.example.com/sydlexius/Legacy-VBScript-Collection.git
-
-# NOTE: Requires external repo at D:\dev\repos\Application-Management
-# Original repo: https://git.example.com/sydlexius/Application-Management.git
-
-# NOTE: Requires external repo at D:\dev\repos\ActiveDirectory-UserManagement
-# Original repo: https://git.example.com/sydlexius/ActiveDirectory-UserManagement.git
+# NOTE: requires these external repos, cloned in a directory of your choice (see EXTERNAL_REPOS.txt):
+#   Windows-Secure-Host-Baseline, Security-Compliance, Legacy-VBScript-Collection,
+#   Application-Management, ActiveDirectory-UserManagement
+# NOTE: requires the external repo Port_Authority (original repo: https://github.com/ACK-J/Port_Authority.git)
 
 #Requires -Version 5.1
 <#
@@ -28,15 +15,21 @@
     - MODULE_OPPORTUNITIES.md
     - EXTERNAL_DEPENDENCIES.md
     - CLEANUP_CANDIDATES.md
+
+.PARAMETER InventoryCsv
+    The inventory file to read. Defaults to INVENTORY.csv in the current directory.
+
+.PARAMETER OutputPath
+    Directory the reports are written to. Defaults to the current directory.
 #>
 
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$InventoryCsv = "D:\Dev\PowerShell-Projects\INVENTORY.csv",
+    [string]$InventoryCsv = (Join-Path (Get-Location).Path "INVENTORY.csv"),
 
     [Parameter()]
-    [string]$OutputPath = "D:\Dev\PowerShell-Projects"
+    [string]$OutputPath = (Get-Location).Path
 )
 
 Write-Host "Loading inventory data..." -ForegroundColor Cyan
@@ -422,7 +415,7 @@ if ($dotSourced.Count -gt 0) {
 [void]$sb4.AppendLine("")
 [void]$sb4.AppendLine("## Recommendations")
 [void]$sb4.AppendLine("")
-[void]$sb4.AppendLine("1. **External Repos**: Move Port_Authority and Windows-Secure-Host-Baseline to D:\\dev\\repos")
+[void]$sb4.AppendLine("1. **External Repos**: Move Port_Authority and Windows-Secure-Host-Baseline to your external repositories directory")
 [void]$sb4.AppendLine("2. **Track Updates**: Set up notifications for updates to external repositories")
 [void]$sb4.AppendLine("3. **Document Modules**: Create a README listing all required external modules")
 [void]$sb4.AppendLine("4. **Install Script**: Create an Install-RequiredModules.ps1 script")

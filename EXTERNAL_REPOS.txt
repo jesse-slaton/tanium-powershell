@@ -15,12 +15,10 @@ Generated: 2025-10-14 16:43:25
 ### Port_Authority
 - Original: (Check EXTERNAL_DEPENDENCIES.md for URL)
 - Status: [ ] Forked [ ] Starred
-- Local Path: D:\dev\repos\Port_Authority
 
 ### Windows-Secure-Host-Baseline
 - Original: https://github.com/nsacyber/Windows-Secure-Host-Baseline
 - Status: [ ] Forked [ ] Starred
-- Local Path: D:\dev\repos\Windows-Secure-Host-Baseline
 
 ## Required PowerShell Modules
 

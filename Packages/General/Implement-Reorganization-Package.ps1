@@ -1,11 +1,6 @@
-# NOTE: Requires external repo at D:\dev\repos\Windows-Secure-Host-Baseline
-# Original repo: https://git.example.com/sydlexius/Windows-Secure-Host-Baseline.git
-
-# NOTE: Requires external repo at D:\dev\repos\Port_Authority
-# Original repo: https://github.com/ACK-J/Port_Authority.git
-
-# NOTE: Requires external repo at D:\dev\repos\LidarrPS
-# Original repo: https://git.example.com/sydlexius/LidarrPS.git
+# NOTE: requires these external repos, in the directory you pass via -ExternalReposPath (see EXTERNAL_REPOS.txt):
+#   Windows-Secure-Host-Baseline, LidarrPS
+# NOTE: requires the external repo Port_Authority (original repo: https://github.com/ACK-J/Port_Authority.git)
 
 #Requires -Version 5.1
 <#
@@ -30,7 +25,7 @@
     Path where repos/ folder will be created (default: .\repos)
 
 .PARAMETER ExternalReposPath
-    Path where external repos will be moved (default: D:\dev\repos)
+    Path where external repos will be moved (default: a "repos" folder under your home directory)
 
 .PARAMETER TaniumRepoName
     Name for Tanium repository (default: tanium-powershell)
@@ -57,7 +52,7 @@
     .\Implement-Reorganization.ps1 -GitHubUsername "myusername" -SkipGitPush
 
 .EXAMPLE
-    .\Implement-Reorganization.ps1 -GitHubUsername "myusername" -ExternalReposPath "E:\External"
+    .\Implement-Reorganization.ps1 -GitHubUsername "myusername" -ExternalReposPath "$HOME\external"
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -69,7 +64,7 @@ param(
     [string]$TargetPath = (Join-Path (Get-Location).Path "repos"),
 
     [Parameter()]
-    [string]$ExternalReposPath = "D:\dev\repos",
+    [string]$ExternalReposPath = (Join-Path $HOME "repos"),
 
     [Parameter()]
     [string]$TaniumRepoName = "tanium-powershell",
