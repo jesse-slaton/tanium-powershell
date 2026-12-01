@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (193 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (195 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,11 +33,11 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 |---|---|
-| keep | 173 |
+| keep | 175 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 193 |
+| total | 195 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -143,6 +143,7 @@ self-contained, inlined wrapper per PR.
 | `Modules/TaniumDeployPackage/Public/New-TaniumDeployMetadata.ps1` | generates Tanium Deploy JSON metadata for Windows updates | module | no | missing NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/TaniumDeployPackage.psm1` | module loader for the TaniumDeployPackage module | module | no | n/a | none found | keep |
 | `Packages/FileSystem/Copy-DBVisLicFile-Package.ps1` | writes an embedded DbVisualizer license file to the primary user's .dbvis folder | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | PSSA false positive (Get-CimInstance -Class abbrev); embeds license key | retire |
+| `Packages/FileSystem/Export-DriveHealthStats2-Package.ps1` | reads SMART attributes with smartctl and writes them to the Tanium Client Tools\DriveHealthStats2\drive-health.txt for the paired Get-DriveHealthStats2 sensor (R-30, #159) | platform package | yes | Complete | inlined Get-DriveHealth/Invoke-Smartctl from powershell-utilities; else none found | keep |
 | `Packages/FileSystem/Get-PrimaryorLoggedInUserProfilePath-Package.ps1` | returns the primary or most recently used user profile path from the Tanium ADQuery inventory | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/FileSystem/Get-TaniumClientFileModificationTime-Package.ps1` | returns the last write time of a file | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Packages/FileSystem/NewSafeDiskCleanUp-Package.ps1` | rate-limited disk cleanup package (cleanup body is a placeholder) | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | cleanup body is a placeholder comment; state folder set by -VendorName; else none | retire |
@@ -216,6 +217,7 @@ self-contained, inlined wrapper per PR.
 | `Packages/Templates/RateLimiting-Helpers.ps1` | copy-paste rate-limiting helper functions for platform packages | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
 | `Sensors/General/Generate-RenamePlan-Sensor.ps1` | generates RENAME_PLAN.csv renaming proposals from INVENTORY.csv | sensor | yes | missing PARAMETER, EXAMPLE, NOTES | #Requires 5.1; one-time tooling; none else | retire |
 | `Sensors/Get-ComputerInfo.ps1` | reports the computer model (Lenovo-aware) | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject; references undefined $system (should be $ComputerSystem); Write-Host | fix |
+| `Sensors/Get-DriveHealthStats2-Sensor.ps1` | reads the drive-health artifact written by the Export-DriveHealthStats2 package and returns its eight-column pipe-delimited rows unchanged; a missing, unreadable, stale, future-dated or malformed artifact returns one handled error row and exits 0 (R-21), and an empty artifact (the package found no SMART table) returns no rows; Windows-only | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-NETFrameworkCryptoSettings-Sensor.ps1` | reports the .NET Framework SystemDefaultTlsVersions and SchUseStrongCrypto registry settings from the 64-bit registry view, one pipe-delimited line of eight True/False values | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeAddIns-Sensor.ps1` | lists Office add-ins from the registry, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeCOMAddins-Sensor.ps1` | lists Office COM add-ins from the Click-to-Run platform hive, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
