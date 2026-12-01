@@ -221,6 +221,12 @@ function Get-IdentifierAllowance {
         if ($p -match '\A[A-Za-z0-9_-]+:') {
             throw "$AllowPath paths entry #$n starts with a category prefix; an exclusion is a plain repository-relative glob only."
         }
+        if ($p -match '\A\*\*?($|/)') {
+            throw "$AllowPath paths entry #$n would exempt every tracked path; name a specific directory or file instead."
+        }
+        if ($p -notmatch '[A-Za-z0-9]') {
+            throw "$AllowPath paths entry #$n has no literal path component, so it cannot name what it exempts."
+        }
         $problem = Get-AllowGlobProblem -Glob $p
         if ($problem) { throw "$AllowPath paths entry #$n glob $problem" }
         $skips.Add([pscustomobject]@{ Regex = (ConvertTo-GlobRegex -Glob $p) })
@@ -258,7 +264,9 @@ function Find-IdentifierFinding {
     $lineNo = 0
     foreach ($line in ($Text -split "`n")) {
         $lineNo++
-        if ($line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) { $line = ' ' + $line.Substring(1) }
+        # Strip a leading byte order mark rather than replacing it with a character: it is not
+        # visible text, and keeping a placeholder would shift every column on the first line.
+        if ($line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) { $line = $line.Substring(1) }
         $allHost = @($Allowance.Reserved) + @($Allowance.Vendor)
 
         if ($SkipCheck -notcontains 'url-host') {

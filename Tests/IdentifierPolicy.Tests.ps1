@@ -166,6 +166,10 @@ Describe 'Test-TrackedIdentifiers allowlist policy' {
         @{ Name = 'a paths entry with a url-host category prefix'; Toml = 'paths = [ "url-host:Tests/**" ]' }
         @{ Name = 'a paths entry with an ipv4 category prefix'; Toml = 'paths = [ "ipv4:**" ]' }
         @{ Name = 'a paths entry with a private-list category prefix'; Toml = 'paths = [ "private-list:**" ]' }
+        @{ Name = 'a paths entry that is the whole repository'; Toml = 'paths = [ "**" ]' }
+        @{ Name = 'a paths entry that is a single wildcard'; Toml = 'paths = [ "*" ]' }
+        @{ Name = 'a paths entry that starts root-wide'; Toml = 'paths = [ "**/Tests/**" ]' }
+        @{ Name = 'a paths entry with no literal component'; Toml = 'paths = [ "*/**" ]' }
         @{ Name = 'a paths entry with an absolute glob'; Toml = 'paths = [ "/etc/**" ]' }
         @{ Name = 'a private-list key'; Toml = 'private-list = [ "**" ]' }
         @{ Name = 'an unknown key'; Toml = 'values = [ "x" ]' }
@@ -255,5 +259,21 @@ Describe 'Test-TrackedIdentifiers on this repository' {
     It 'finds no identifier outside the allowlist in any tracked file' {
         $r = Invoke-Scan $script:SourceRoot
         $r.Code | Should -Be 0 -Because $r.Text
+    }
+}
+
+Describe 'Test-TrackedIdentifiers column reporting' {
+    BeforeAll {
+        . (Join-Path $script:SourceRoot 'Tools/Test-TrackedIdentifiers.ps1')
+    }
+
+    It 'reports the same column with or without a leading byte order mark' {
+        $line = 'see http://alpha.example.net/path' + "`n"
+        $allowance = Get-IdentifierAllowance -AllowPath $null
+        $plain = @(Find-IdentifierFinding -Text $line -Allowance $allowance -SkipCheck @())
+        $marked = @(Find-IdentifierFinding -Text (([char]0xFEFF) + $line) -Allowance $allowance -SkipCheck @())
+        $plain.Count | Should -BeGreaterThan 0
+        $marked.Count | Should -Be $plain.Count
+        $marked[0].Col | Should -Be $plain[0].Col -Because 'a marker that is not text must not shift the column'
     }
 }
