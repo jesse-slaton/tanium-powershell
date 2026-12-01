@@ -120,7 +120,7 @@ Describe 'Get-DriveHealth -Source Smartctl' {
     }
 
     BeforeEach {
-        Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock Find-Smartctl { 'C:\smartmontools\bin\smartctl.exe' }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
@@ -160,7 +160,7 @@ Describe 'Get-DriveHealth -Source Smartctl' {
     }
 
     It 'throws one clear error up front when smartctl is not on PATH' {
-        Mock Get-Command { } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock Find-Smartctl { }
         { Get-DriveHealth -Source Smartctl -ErrorAction SilentlyContinue } | Should -Throw '*smartctl.exe was not found on PATH*'
         Should -Invoke Get-CimInstance -Times 0 -Exactly
         Should -Invoke Invoke-Smartctl -Times 0 -Exactly
@@ -222,6 +222,40 @@ Describe 'Get-DriveHealth -Source Smartctl' {
         @($result.DriveLetter) | Should -Be @('C:')
         "$budgetErr" | Should -Match 'smartctl runtime budget of 2000 ms was spent before reading D:'
         Should -Invoke Invoke-Smartctl -Times 1 -Exactly
+    }
+}
+
+Describe 'Find-Smartctl' {
+    BeforeEach {
+        $script:savedPath = $env:Path
+        $script:pathChecks = @()
+        Mock Test-Path {
+            $script:pathChecks += $LiteralPath
+            if ($LiteralPath -like '*bad*') { throw 'Illegal characters in path' }
+            $LiteralPath -like '*tools*'
+        }
+    }
+
+    AfterEach {
+        $env:Path = $script:savedPath
+    }
+
+    It 'returns the full path of the first smartctl.exe on the PATH' {
+        $env:Path = 'first;tools'
+        Find-Smartctl | Should -Be (Join-Path -Path 'tools' -ChildPath 'smartctl.exe')
+        @($script:pathChecks).Count | Should -Be 2
+    }
+
+    It 'returns nothing when no smartctl.exe is on the PATH' {
+        $env:Path = 'first;second'
+        Find-Smartctl | Should -BeNullOrEmpty
+    }
+
+    It 'skips empty and malformed PATH entries and finds the first real match' {
+        $env:Path = ';;bad;tools'
+        Find-Smartctl | Should -Be (Join-Path -Path 'tools' -ChildPath 'smartctl.exe')
+        @($script:pathChecks -like '*bad*').Count | Should -Be 1
+        @($script:pathChecks -like '*tools*').Count | Should -Be 1
     }
 }
 
@@ -366,7 +400,7 @@ public static class SmartctlProcessFake {
         # The same call shape as the body (Get-DriveHealth -ErrorAction SilentlyContinue). A .NET
         # method exception does not stop a function under that preference, so Invoke-Smartctl must
         # throw explicitly: exactly one row, and no process method runs after the failed Start.
-        Mock Get-Command { [pscustomobject]@{ Name = 'smartctl' } } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock Find-Smartctl { 'C:\smartmontools\bin\smartctl.exe' }
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_LogicalDisk' } {
             [pscustomobject]@{ DeviceID = 'C:' }
             [pscustomobject]@{ DeviceID = 'D:' }
@@ -389,11 +423,11 @@ public static class SmartctlProcessFake {
         $result[2] | Should -Be '  5 Reallocated_Sector_Ct'
     }
 
-    It 'launches smartctl with the -A argument for the device' {
+    It 'launches smartctl -A from the resolved path for the device' {
         $script:smartctlLines = @('attribute table')
         $script:smartctlExitCode = 0
-        $null = Invoke-Smartctl -Device 'C:' -ErrorVariable err -ErrorAction SilentlyContinue
-        $script:lastSmartctlProcess.StartInfo.FileName | Should -Be 'smartctl'
+        $null = Invoke-Smartctl -Device 'C:' -Path 'C:\smartmontools\bin\smartctl.exe' -ErrorVariable err -ErrorAction SilentlyContinue
+        $script:lastSmartctlProcess.StartInfo.FileName | Should -Be 'C:\smartmontools\bin\smartctl.exe'
         $script:lastSmartctlProcess.StartInfo.Arguments | Should -Be '-A C:'
     }
 
@@ -458,7 +492,7 @@ Describe 'Format-DriveHealthError' {
 
 Describe 'Get-DriveHealthStats2Row' {
     It 'writes exactly one row when smartctl is not installed' {
-        Mock Get-Command { } -ParameterFilter { $Name -eq 'smartctl' }
+        Mock Find-Smartctl { }
         $result = @(Get-DriveHealthStats2Row)
         $result.Count | Should -Be 1
         $result[0] | Should -Match '^Drive health could not be read\|Sensor error\|smartctl.exe was not found on PATH'
@@ -591,6 +625,11 @@ Describe 'Get-DriveHealthStats2-Sensor.ps1' {
                 }
         )
         $offenders | Should -BeNullOrEmpty
+    }
+
+    It 'has no Get-Command call because Get-Command for a missing command scans every module; about 2.8 s on the 32-bit 5.1 host' {
+        @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-Command' }, $true)) |
+            Should -BeNullOrEmpty
     }
 
     It 'has no empty catch block' {

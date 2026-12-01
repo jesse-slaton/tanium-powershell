@@ -51,19 +51,25 @@
     Every machine call is bounded (R-18). The Win32_LogicalDisk query and the two Storage
     CIM lookups each run with a 2-second operation timeout, and smartctl shares a single
     2000 ms runtime budget across all drives, with only smartctl time charged against it.
-    The worst case is the sum of
+    smartctl is located once up front with a PATH scan (Find-Smartctl), not Get-Command, so
+    a missing smartctl does not pay Get-Command's module scan. The worst case is the sum of
 
         2 s   the logical-disk query,
         2 s   the shared smartctl budget, plus up to 1 s for each process it must stop
               (at most one), and
         4 s   per fixed drive (a 2-second partition lookup and a 2-second disk lookup),
 
-    so about 9 seconds on a one-drive endpoint and 21 seconds on a four-drive endpoint.
+    so about 9 seconds on a one-drive endpoint and 21 seconds on a four-drive endpoint, plus
+    the up-front PATH scan (a few hundred milliseconds on a 5.1 host).
     Measured on a Windows PowerShell 5.1 VM: the logical-disk query took about 330 ms,
     smartctl about 150 ms, and each Storage CIM lookup about 0.5-1.1 s, so a healthy
-    endpoint reads in a few seconds. On slow storage the sensor can exceed the R-18 1000
-    ms budget; moving the R-30 package-plus-sensor split to its own issue is tracked in
-    #159, and a Python port of this sensor is being evaluated in #160.
+    endpoint reads in a few seconds. On the 32-bit 5.1 host with smartctl absent, the common
+    endpoint case, Get-Command took about 2.8 s (2860, 2704, 2899 ms) because a missing
+    command scans every module, and a direct PATH scan took about 0.17-0.26 s (261, 170,
+    185 ms); the whole sensor measured about 3060 ms median with smartctl absent and about
+    1190 ms with it present. On slow storage the sensor can exceed the R-18 1000 ms budget;
+    moving the R-30 package-plus-sensor split to its own issue is tracked in #159, and a
+    Python port of this sensor is being evaluated in #160.
 
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/FileSystem/Get-DriveHealthStats2-Sensor.ps1, Modules/StorageHealth/Public/Get-DriveHealth.ps1, Modules/StorageHealth/Private/StorageHealthHelpers.ps1.
     Inlined Get-DriveHealth, Invoke-Smartctl and ConvertFrom-SmartVendorSpecific with
@@ -74,9 +80,49 @@
     rather than piping through Select-Object -First 1, because on Windows PowerShell 5.1
     Select-Object -First stops its upstream cmdlet by throwing StopUpstreamCommandsException,
     which a streaming CIM cmdlet such as Get-CimInstance can surface into the enclosing
-    try/catch as a false failure.
+    try/catch as a false failure. Also declared: smartctl is located once up front with a
+    PATH scan (Find-Smartctl) rather than Get-Command, and its resolved full path is passed
+    to Invoke-Smartctl, so smartctl is launched from exactly that file instead of a bare
+    'smartctl' that CreateProcess re-resolves through PATH for every drive.
 #>
 Set-StrictMode -Version 3.0
+
+function Find-Smartctl {
+    <#
+    .SYNOPSIS
+        Returns the full path of smartctl.exe found on PATH, or $null when it is not installed.
+
+    .DESCRIPTION
+        smartctl is often not installed on endpoints. Get-Command for a missing command scans
+        every module on the module path, which measured about 2.8 s on the 32-bit Windows
+        PowerShell 5.1 host. A direct scan of the PATH directories takes a few hundred
+        milliseconds instead. This walks $env:Path, skips empty entries, and returns the full
+        path of the first smartctl.exe found. A malformed PATH entry (illegal characters) is
+        skipped rather than thrown.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    foreach ($dir in @($env:Path -split ';')) {
+        if (-not $dir) { continue }
+        try {
+            # Join-Path/Test-Path on a malformed PATH entry (illegal characters) throw on
+            # Windows; Ignore suppresses the non-terminating error a drive-style entry raises
+            # on other hosts. Either way the entry is skipped, not thrown, and nothing leaks
+            # into the caller's -ErrorVariable (R-06).
+            $candidate = Join-Path -Path $dir -ChildPath 'smartctl.exe' -ErrorAction Ignore
+            if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction Ignore) {
+                return $candidate
+            }
+        }
+        catch {
+            # A malformed PATH entry (illegal characters) makes Join-Path or Test-Path throw;
+            # skip the entry and keep scanning (R-06).
+            continue
+        }
+    }
+}
 
 function Get-DriveHealth {
     <#
@@ -154,9 +200,11 @@ function Get-DriveHealth {
     # with a terminating throw (which -ErrorAction SilentlyContinue on the caller does not
     # suppress) instead of relying on Process.Start() failing: a .NET method exception does not
     # stop a function that runs under SilentlyContinue, so each later statement would still run.
-    # SilentlyContinue on Get-Command: a missing command writes a non-terminating "not recognized"
-    # error that must not print beside the clear throw below (R-06).
-    if (-not (Get-Command -Name smartctl -CommandType Application -ErrorAction SilentlyContinue)) {
+    # Find-Smartctl scans PATH directly instead of calling Get-Command, which scans every module
+    # on the module path for a missing command (about 2.8 s on the 32-bit 5.1 host). Its full
+    # path is kept and passed to Invoke-Smartctl so smartctl is launched from exactly that file.
+    $smartctlPath = Find-Smartctl
+    if (-not $smartctlPath) {
         throw 'smartctl.exe was not found on PATH; install smartmontools to read drive health'
     }
     $pattern = '^\s*(\d+)\s+(\w+)\s+(\w+)\s+(\d+)\s+(\d+)\s+([\d-]+)\s+([\w-]+)\s+(\w+)\s+([\w-]+)\s+(\d+)'
@@ -182,7 +230,7 @@ function Get-DriveHealth {
         }
         $callWatch = [System.Diagnostics.Stopwatch]::StartNew()
         $values = @{}
-        foreach ($line in @(Invoke-Smartctl -Device $letter -TimeoutMilliseconds $remaining)) {
+        foreach ($line in @(Invoke-Smartctl -Device $letter -TimeoutMilliseconds $remaining -Path $smartctlPath)) {
             if ("$line" -match $pattern) {
                 $values[[int]$Matches[1]] = [int]$Matches[4]
             }
@@ -211,13 +259,12 @@ function Invoke-Smartctl {
         Runs smartctl -A for one device with a finite wait and returns its output.
 
     .DESCRIPTION
-        Runs smartctl (smartmontools) from PATH with -A and the device, and returns its
-        output lines. smartctl's exit code is a bit mask: bits 0 and 1 (bad command line,
-        device could not be opened) write a non-terminating error. Bit 2 (a SMART or ATA
-        command failed, or a SMART data checksum was wrong) writes one too, unless the output
-        still holds the attribute table (its 'ID# ATTRIBUTE_NAME' header), which is then
-        returned. The higher bits report disk state, not a failure to read it, so they are
-        ignored.
+        Runs smartctl (smartmontools) with -A and the device, and returns its output lines.
+        smartctl's exit code is a bit mask: bits 0 and 1 (bad command line, device could not
+        be opened) write a non-terminating error. Bit 2 (a SMART or ATA command failed, or a
+        SMART data checksum was wrong) writes one too, unless the output still holds the
+        attribute table (its 'ID# ATTRIBUTE_NAME' header), which is then returned. The higher
+        bits report disk state, not a failure to read it, so they are ignored.
 
         smartctl is run with a finite wait and stopped when it outlives it, so a device that
         never answers cannot hang the sensor past its runtime budget. Output is captured in
@@ -229,6 +276,11 @@ function Invoke-Smartctl {
     .PARAMETER TimeoutMilliseconds
         How long to wait for smartctl before stopping it. The caller passes the time left in
         the sensor's shared runtime budget, so a hung drive cannot exceed it.
+
+    .PARAMETER Path
+        The full path of the smartctl.exe to launch. The caller resolves it once with
+        Find-Smartctl and passes it here, so CreateProcess does not re-resolve a bare 'smartctl'
+        through PATH for every drive. Defaults to 'smartctl' (resolved from PATH).
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -236,11 +288,13 @@ function Invoke-Smartctl {
         [Parameter(Mandatory = $true)]
         [string]$Device,
 
-        [int]$TimeoutMilliseconds = 2000
+        [int]$TimeoutMilliseconds = 2000,
+
+        [string]$Path = 'smartctl'
     )
 
     $process = New-Object System.Diagnostics.Process
-    $process.StartInfo.FileName = 'smartctl'
+    $process.StartInfo.FileName = $Path
     $process.StartInfo.Arguments = "-A $Device"
     $process.StartInfo.UseShellExecute = $false
     $process.StartInfo.RedirectStandardOutput = $true
