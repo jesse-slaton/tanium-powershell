@@ -38,6 +38,10 @@ manifest but have no file in this repository, so the module as committed is inco
 | move | 1 |
 | total | 194 |
 
+Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
+version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
+self-contained, inlined wrapper per PR.
+
 ## Inventory
 
 | Path | What it does | Role | Runs on endpoints | Help | PS 5.1 / 7.x notes | Decision |
