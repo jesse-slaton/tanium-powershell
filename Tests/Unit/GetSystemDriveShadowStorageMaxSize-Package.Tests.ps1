@@ -80,7 +80,9 @@ Describe 'Invoke-Wow64CimQuery' {
         }
         $script:SessionStub = $session
         Mock New-CimSession { $script:SessionStub }
-        Mock Remove-CimSession { }
+        # On Windows this mocks the real cmdlet, whose -CimSession is typed CimSession[]; the
+        # stand-in session is a PSCustomObject, so drop the type or the binding fails.
+        Mock Remove-CimSession { } -RemoveParameterType CimSession
     }
 
     It 'queries root/cimv2 through the 64-bit provider and returns every instance' {
