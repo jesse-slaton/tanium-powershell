@@ -68,6 +68,10 @@
     sets strict mode 3.0. [CmdletBinding()] also makes the script reject unexpected arguments (exit
     1), where the source ignored them; the Tanium package passes none. No TLS setting is changed:
     the request uses the protocols the host enables by default.
+
+    Known issue: on 2026-12-01 the feed host functions.office365versions.com no longer resolved
+    in DNS, so the lookup fails and the package exits 1 without writing the file. The source has
+    the same dependency. Replacing the feed is tracked in tanium-powershell #174.
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
