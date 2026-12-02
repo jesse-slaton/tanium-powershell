@@ -65,6 +65,11 @@
     function. The module import block is gone. The script body is one call plus the output and
     the exit, with the logic in Get-ShadowStorageMaxSizeResult. The script declares
     [CmdletBinding()] so -Verbose reaches that function, and sets strict mode 3.0.
+    [CmdletBinding()] also makes the script reject unexpected arguments (exit 1, no row), where the
+    source ignored them; the Tanium package passes none. The row is built by string
+    interpolation, which is culture-invariant in PowerShell, as in the source, so an endpoint with a
+    comma-decimal culture still writes 6.67|19.05. An unlimited shadow storage maximum (UINT64 max)
+    prints as a very large number, as in the source.
 #>
 
 [CmdletBinding()]
