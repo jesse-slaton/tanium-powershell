@@ -545,6 +545,9 @@ Describe 'GetOfficeVersion-Package.ps1 run as a script with -Confirm on a host t
         $work = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $work
         $shell = (Get-Process -Id $PID).Path
+        # The CI shell runs with $ErrorActionPreference = 'stop', and Windows PowerShell 5.1 turns
+        # a child's stderr captured by 2>&1 into error records, so the first one would end the test.
+        $ErrorActionPreference = 'Continue'
         Push-Location -LiteralPath $work
         try {
             $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -Confirm 2>&1
