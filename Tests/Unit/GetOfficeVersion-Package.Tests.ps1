@@ -327,7 +327,7 @@ Describe 'Invoke-OfficeVersionExport' {
         }
 
         It 'when moving the finished file into place fails' {
-            Mock Move-Item { throw 'The file is in use.' }
+            Mock Move-OfficeVersionFile { throw 'The file is in use.' }
             $r = Invoke-Export
             $r.Codes[0] | Should -Be 1
             $r.Errors.Count | Should -Be 1
@@ -337,9 +337,9 @@ Describe 'Invoke-OfficeVersionExport' {
         }
 
         It 'when moving the finished file into place writes a non-terminating error' {
-            # Without -ErrorAction Stop on Move-Item the catch would never run and the run would
+            # Without -ErrorAction Stop on Move-OfficeVersionFile the catch would never run and the run would
             # return 0 with no file.
-            Mock Move-Item { Write-Error 'non-terminating move error' }
+            Mock Move-OfficeVersionFile { Write-Error 'non-terminating move error' }
             $r = Invoke-Export
             $r.Codes[0] | Should -Be 1
             $r.Errors.Count | Should -Be 1
@@ -467,6 +467,34 @@ Describe 'Invoke-OfficeVersionExport' {
     }
 }
 
+Describe 'Move-OfficeVersionFile' {
+    BeforeEach {
+        $script:src = Join-Path $TestDrive 'src.tmp'
+        $script:dst = Join-Path $TestDrive 'dst.xml'
+    }
+
+    It 'replaces an existing file with the new content' {
+        Set-Content -LiteralPath $script:dst -Value 'old'
+        Set-Content -LiteralPath $script:src -Value 'new'
+        Move-OfficeVersionFile -Source $script:src -Destination $script:dst
+        @(Get-Content -LiteralPath $script:dst) | Should -Be @('new')
+        Test-Path -LiteralPath $script:src | Should -BeFalse
+    }
+
+    It 'moves the file when there is no target' {
+        Set-Content -LiteralPath $script:src -Value 'new'
+        Move-OfficeVersionFile -Source $script:src -Destination $script:dst
+        @(Get-Content -LiteralPath $script:dst) | Should -Be @('new')
+        Test-Path -LiteralPath $script:src | Should -BeFalse
+    }
+
+    It 'leaves the existing target with its original content when the replace fails' {
+        Set-Content -LiteralPath $script:dst -Value 'old'
+        { Move-OfficeVersionFile -Source (Join-Path $TestDrive 'missing.tmp') -Destination $script:dst -ErrorAction Stop } | Should -Throw
+        @(Get-Content -LiteralPath $script:dst) | Should -Be @('old')
+    }
+}
+
 Describe 'GetOfficeVersion-Package.ps1 structure' {
     It 'declares [CmdletBinding(SupportsShouldProcess)] with an empty param block (R-23)' {
         $attr = @($script:ScriptAst.ParamBlock.Attributes | Where-Object { $_.TypeName.Name -eq 'CmdletBinding' })
@@ -479,7 +507,7 @@ Describe 'GetOfficeVersion-Package.ps1 structure' {
         $export = (Get-Command -Name Invoke-OfficeVersionExport).ScriptBlock.Ast
         $should = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'ShouldProcess' }, $true))
         $should.Count | Should -Be 1
-        $gated = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Get-OfficeC2RVersion', 'Export-Clixml', 'Move-Item') }, $true))
+        $gated = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Get-OfficeC2RVersion', 'Export-Clixml', 'Move-OfficeVersionFile') }, $true))
         $gated.Count | Should -Be 3
         foreach ($call in $gated) {
             $call.Extent.StartOffset | Should -BeGreaterThan $should[0].Extent.StartOffset -Because "$($call.GetCommandName()) must come after ShouldProcess"
@@ -496,9 +524,9 @@ Describe 'GetOfficeVersion-Package.ps1 structure' {
         $calls[0].GetCommandName() | Should -Be 'Invoke-OfficeVersionExport'
     }
 
-    It 'defines exactly the three top-level functions, and the date converter nested' {
+    It 'defines exactly the four top-level functions, and the date converter nested' {
         $names = @($script:ScriptAst.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.Name })
-        $names | Should -Be @('Get-OfficeC2RConfigurationValue', 'Get-OfficeC2RVersion', 'Invoke-OfficeVersionExport')
+        $names | Should -Be @('Get-OfficeC2RConfigurationValue', 'Get-OfficeC2RVersion', 'Move-OfficeVersionFile', 'Invoke-OfficeVersionExport')
         $nested = @((Get-Command -Name Get-OfficeC2RVersion).ScriptBlock.Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-OfficeC2RDate' }, $true))
         $nested.Count | Should -Be 1
     }
@@ -530,14 +558,24 @@ Describe 'GetOfficeVersion-Package.ps1 structure' {
     # ShouldProcess already asked once. -WhatIf/-Confirm cannot be exercised on the inner cmdlets
     # (a prompt needs a host that answers), so this checks the call sites, as the drive-health
     # package does for Stop-Process.
-    It 'passes -WhatIf:$false -Confirm:$false to the temporary-file export, the move and the cleanup' {
+    It 'passes -WhatIf:$false -Confirm:$false to the temporary-file export and the cleanup' {
         $export = (Get-Command -Name Invoke-OfficeVersionExport).ScriptBlock.Ast
-        $calls = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Export-Clixml', 'Move-Item', 'Remove-Item') }, $true))
-        $calls.Count | Should -Be 3
+        $calls = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Export-Clixml', 'Remove-Item') }, $true))
+        $calls.Count | Should -Be 2
         foreach ($call in $calls) {
             $call.Extent.Text | Should -Match '-WhatIf:\$false' -Because $call.GetCommandName()
             $call.Extent.Text | Should -Match '-Confirm:\$false' -Because $call.GetCommandName()
         }
+    }
+
+    It 'moves with File.Replace (NullString backup) or File.Move, and the call site stops on error' {
+        $text = Get-Content -LiteralPath $script:Target.Path -Raw
+        $text | Should -Match '\[System\.IO\.File\]::Replace\(\$Source, \$Destination, \[NullString\]::Value\)'
+        $text | Should -Match '\[System\.IO\.File\]::Move\(\$Source, \$Destination\)'
+        $export = (Get-Command -Name Invoke-OfficeVersionExport).ScriptBlock.Ast
+        $call = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Move-OfficeVersionFile' }, $true))
+        $call.Count | Should -Be 1
+        $call[0].Extent.Text | Should -Match '-ErrorAction Stop'
     }
 
     It 'exports with -ErrorAction Stop' {

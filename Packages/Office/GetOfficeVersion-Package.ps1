@@ -60,7 +60,9 @@
     script declares [CmdletBinding(SupportsShouldProcess)] and the lookup and the write run only
     after ShouldProcess, so -WhatIf reads nothing and downloads nothing. The write goes to a
     per-run temporary file beside it (FilteredVersions.xml.<32 hex digits>.tmp, so overlapping runs
-    in one directory do not share one) that is then moved over FilteredVersions.xml, where the
+    in one directory do not share one) that then replaces FilteredVersions.xml with File.Replace (same
+    volume, so the earlier file is not removed before the new one is in place, and it is kept if the
+    replacement fails) or is moved with File.Move when there is none, where the
     source exported straight to it; the run removes only its own temporary file, on every exit; Export-Clixml has -ErrorAction Stop. Any failure writes one error and exits 1, where the
     source threw (a -File run then also exited 1). Export-Clixml takes -LiteralPath, where the
     source used -Path, so a current directory whose name contains [ or ] is not read as a wildcard
@@ -225,6 +227,42 @@ function Get-OfficeC2RVersion {
     }
 }
 
+function Move-OfficeVersionFile {
+    <#
+    .SYNOPSIS
+        Moves or replaces the temp file into the target path.
+
+    .DESCRIPTION
+        Replaces the existing file with the temp file, or moves the temp file into place when
+        there is no existing file. Kept in its own function so tests can mock the final
+        replace/move.
+
+    .PARAMETER Source
+        The temp file path.
+
+    .PARAMETER Destination
+        The target path.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Source,
+
+        [Parameter(Mandatory)]
+        [string]$Destination
+    )
+
+    if ([System.IO.File]::Exists($Destination)) {
+        # [NullString]::Value, not $null: PowerShell converts $null to '' for a .NET string
+        # argument, and File.Replace rejects '' as the backup path on both .NET Framework (5.1)
+        # and .NET (7). NullString passes a real null, meaning no backup.
+        [System.IO.File]::Replace($Source, $Destination, [NullString]::Value)
+    }
+    else {
+        [System.IO.File]::Move($Source, $Destination)
+    }
+}
+
 function Invoke-OfficeVersionExport {
     <#
     .SYNOPSIS
@@ -234,8 +272,8 @@ function Invoke-OfficeVersionExport {
         Returns 0 when the file was written (or under -WhatIf, when nothing is done) and 1 when
         the lookup or the write failed, after writing one error. The lookup and the write run
         only after ShouldProcess. The file is exported to a per-run temporary file beside it and then
-        moved over FilteredVersions.xml, so a failure leaves no partial file and keeps any
-        earlier file.
+        put in place of FilteredVersions.xml (File.Replace, or File.Move when there is none), so a
+        failure leaves no partial file and keeps any earlier file.
 
     .EXAMPLE
         Invoke-OfficeVersionExport -WhatIf
@@ -282,11 +320,11 @@ function Invoke-OfficeVersionExport {
         }
 
         # -WhatIf:$false -Confirm:$false: the one confirmation was ShouldProcess above; the
-        # temporary file and the move are part of that write, so they must not prompt or report a
-        # second time.
+        # temporary file is part of that write, so it must not prompt or report a second time.
+        # The move uses .NET calls, which never prompt.
         try {
             $records | Export-Clixml -LiteralPath $tempPath -ErrorAction Stop -WhatIf:$false -Confirm:$false
-            Move-Item -LiteralPath $tempPath -Destination $path -Force -ErrorAction Stop -WhatIf:$false -Confirm:$false
+            Move-OfficeVersionFile -Source $tempPath -Destination $path -ErrorAction Stop
         }
         catch {
             Write-Error -Message "Could not write ${path}: $($_.Exception.Message)" -ErrorAction Continue
