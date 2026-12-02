@@ -13,8 +13,7 @@
     Import-Clixml -Path .\FilteredVersions.xml.
 
     The file is written to a temporary file in the same directory and then moved over
-    FilteredVersions.xml, so a failed run never leaves a partial file and a rerun replaces the
-    previous file. When no list entry matches the installed build, the file is written with no
+    FilteredVersions.xml, so the earlier file is replaced only after a complete export succeeds. When no list entry matches the installed build, the file is written with no
     entries and the script exits 0. Writes nothing to the success stream.
 
     When the installed build cannot be read (Office Click-to-Run is not installed, VersionToReport
@@ -39,7 +38,7 @@
 
 .NOTES
     Windows only. Needs Office Click-to-Run installed, internet access over HTTPS to
-    functions.office365versions.com (a third-party site) with a 30 second limit on the request,
+    functions.office365versions.com (a third-party site) with a 30 second timeout on the request,
     and write access to the current directory. Reads HKLM without administrator rights, from a
     32-bit or a 64-bit process (the 64-bit registry view). Runs on Windows PowerShell 5.1 and
     PowerShell 7.
@@ -65,7 +64,11 @@
     source threw (a -File run then also exited 1). Export-Clixml takes -LiteralPath, where the
     source used -Path, so a current directory whose name contains [ or ] is not read as a wildcard
     pattern. The script body is one call plus the exit, with the logic in Invoke-OfficeVersionExport. The script
-    sets strict mode 3.0. [CmdletBinding()] also makes the script reject unexpected arguments (exit
+    sets strict mode 3.0, which the module did not set: a list whose data is missing or null, or an
+    entry missing a property the lookup reads (fullBuild, endOfSupportDate and so on), now fails
+    the run (exit 1, one error, no file) where the source wrote fewer records or none. A directory
+    named FilteredVersions.xml or FilteredVersions.xml.tmp, or -Confirm on a host that cannot
+    prompt, also writes one error and exits 1 before the lookup. [CmdletBinding()] also makes the script reject unexpected arguments (exit
     1), where the source ignored them; the Tanium package passes none. No TLS setting is changed:
     the request uses the protocols the host enables by default.
 
@@ -244,8 +247,27 @@ function Invoke-OfficeVersionExport {
 
     $path = Join-Path (Get-Location).ProviderPath 'FilteredVersions.xml'
     $tempPath = "$path.tmp"
-    if (-not $PSCmdlet.ShouldProcess($path, 'Look up the installed Office build online and write the matching versions as CLIXML')) {
+    # A host that cannot prompt (-NonInteractive) throws from ShouldProcess when -Confirm is used.
+    # That exception is only statement-terminating, so without the catch the run would carry on to
+    # the lookup. It becomes one error and exit 1 before anything is read or downloaded.
+    try {
+        $proceed = $PSCmdlet.ShouldProcess($path, 'Look up the installed Office build online and write the matching versions as CLIXML')
+    }
+    catch {
+        Write-Error -Message "Could not confirm writing ${path}: $($_.Exception.Message)" -ErrorAction Continue
+        return 1
+    }
+    if (-not $proceed) {
         return 0
+    }
+
+    # A directory in the way fails the move, and removing a non-empty one would prompt, so stop
+    # before the lookup.
+    foreach ($candidate in @($path, $tempPath)) {
+        if (Test-Path -LiteralPath $candidate -PathType Container) {
+            Write-Error -Message "Could not write ${path}: '$candidate' is a directory." -ErrorAction Continue
+            return 1
+        }
     }
 
     try {
@@ -256,9 +278,11 @@ function Invoke-OfficeVersionExport {
         return 1
     }
 
+    # -WhatIf:$false -Confirm:$false: the one confirmation was ShouldProcess above; the temporary
+    # file and the move are part of that write, so they must not prompt or report a second time.
     try {
-        $records | Export-Clixml -LiteralPath $tempPath -ErrorAction Stop
-        Move-Item -LiteralPath $tempPath -Destination $path -Force -ErrorAction Stop
+        $records | Export-Clixml -LiteralPath $tempPath -ErrorAction Stop -WhatIf:$false -Confirm:$false
+        Move-Item -LiteralPath $tempPath -Destination $path -Force -ErrorAction Stop -WhatIf:$false -Confirm:$false
     }
     catch {
         Write-Error -Message "Could not write ${path}: $($_.Exception.Message)" -ErrorAction Continue
@@ -267,7 +291,7 @@ function Invoke-OfficeVersionExport {
     finally {
         # SilentlyContinue: a leftover temporary file that cannot be removed must not replace the
         # error being reported (R-06). After a successful move there is nothing to remove.
-        Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false
     }
     return 0
 }

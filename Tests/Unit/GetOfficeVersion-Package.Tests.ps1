@@ -336,6 +336,54 @@ Describe 'Invoke-OfficeVersionExport' {
             Test-Path -LiteralPath $script:OutFile | Should -BeFalse
             Test-Path -LiteralPath $script:TempFile | Should -BeFalse
         }
+
+        It 'when moving the finished file into place writes a non-terminating error' {
+            # Without -ErrorAction Stop on Move-Item the catch would never run and the run would
+            # return 0 with no file.
+            Mock Move-Item { Write-Error 'non-terminating move error' }
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 1
+            $r.Errors.Count | Should -Be 1
+            "$($r.Errors[0])" | Should -Match 'non-terminating move error'
+            Test-Path -LiteralPath $script:OutFile | Should -BeFalse
+            Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+        }
+
+        It 'when the list has an entry without endOfSupportDate (strict mode 3.0)' {
+            # Declared in .NOTES: the module did not set strict mode, so the source wrote the
+            # record; this script fails the run instead.
+            Mock Invoke-WebRequest { [pscustomobject]@{ Content = '{ "data": [ { "version": "2408", "channel": "Current Channel", "build": "17928.20114", "fullBuild": "16.0.17928.20114", "releaseDate": "2024 Aug 27" } ] }' } }
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 1
+            $r.Errors.Count | Should -Be 1
+            "$($r.Errors[0])" | Should -Match 'Could not look up the installed Office build.*endOfSupportDate'
+            (Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
+        }
+
+        It 'when the list has no data property (strict mode 3.0)' {
+            Mock Invoke-WebRequest { [pscustomobject]@{ Content = '{ "other": [] }' } }
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 1
+            $r.Errors.Count | Should -Be 1
+            "$($r.Errors[0])" | Should -Match 'Could not look up the installed Office build'
+            (Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
+        }
+
+        It 'when <Name> is a directory, before any lookup' -ForEach @(
+            @{ Name = 'FilteredVersions.xml'; Leaf = 'FilteredVersions.xml' }
+            @{ Name = 'FilteredVersions.xml.tmp'; Leaf = 'FilteredVersions.xml.tmp' }
+        ) {
+            $dir = Join-Path $script:Work $Leaf
+            $null = New-Item -ItemType Directory -Path $dir
+            Set-Content -LiteralPath (Join-Path $dir 'child.txt') -Value 'x'
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 1
+            $r.Errors.Count | Should -Be 1
+            "$($r.Errors[0])" | Should -Match 'is a directory'
+            Should -Invoke Get-OfficeC2RConfigurationValue -Times 0 -Exactly
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            (Test-Path -LiteralPath (Join-Path $dir 'child.txt')) | Should -BeTrue
+        }
     }
 
     It 'keeps the previous FilteredVersions.xml when a rerun fails to download' {
@@ -349,13 +397,24 @@ Describe 'Invoke-OfficeVersionExport' {
     It 'keeps the previous FilteredVersions.xml when a rerun fails to export' {
         Set-Content -LiteralPath $script:OutFile -Value 'previous good content'
         Mock Export-Clixml {
-            Set-Content -LiteralPath $Path -Value 'partial'
+            Set-Content -LiteralPath $LiteralPath -Value 'partial'
             throw 'The disk is full.'
         }
         $r = Invoke-Export
         $r.Codes[0] | Should -Be 1
+        $r.Errors.Count | Should -Be 1
+        "$($r.Errors[0])" | Should -Match 'disk is full'
         (Get-Content -LiteralPath $script:OutFile -Raw).Trim() | Should -BeExactly 'previous good content'
         Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+    }
+
+    It 'writes the temporary file in the same directory as the target' {
+        $script:Seen = $null
+        Mock Export-Clixml { $script:Seen = "$LiteralPath"; Set-Content -LiteralPath $LiteralPath -Value 'x' }
+        $r = Invoke-Export
+        $r.Codes[0] | Should -Be 0
+        $script:Seen | Should -BeExactly $script:TempFile
+        (Split-Path -Parent $script:Seen) | Should -BeExactly $script:Work
     }
 
     It 'passes -ErrorAction Stop to Export-Clixml so a write error becomes a failure' {
@@ -430,6 +489,19 @@ Describe 'GetOfficeVersion-Package.ps1 structure' {
         $web[0].CommandElements[$index + 1].Extent.Text | Should -Be '30'
     }
 
+    # ShouldProcess already asked once. -WhatIf/-Confirm cannot be exercised on the inner cmdlets
+    # (a prompt needs a host that answers), so this checks the call sites, as the drive-health
+    # package does for Stop-Process.
+    It 'passes -WhatIf:$false -Confirm:$false to the temporary-file export, the move and the cleanup' {
+        $export = (Get-Command -Name Invoke-OfficeVersionExport).ScriptBlock.Ast
+        $calls = @($export.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Export-Clixml', 'Move-Item', 'Remove-Item') }, $true))
+        $calls.Count | Should -Be 3
+        foreach ($call in $calls) {
+            $call.Extent.Text | Should -Match '-WhatIf:\$false' -Because $call.GetCommandName()
+            $call.Extent.Text | Should -Match '-Confirm:\$false' -Because $call.GetCommandName()
+        }
+    }
+
     It 'exports with -ErrorAction Stop' {
         $export = @($script:ScriptAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Export-Clixml' }, $true))
         $export.Count | Should -Be 1
@@ -460,6 +532,32 @@ Describe 'GetOfficeVersion-Package.ps1 run as a script with -WhatIf' {
         $code | Should -Be 0 -Because ($out | Out-String)
         ($out | Out-String) | Should -Match 'FilteredVersions\.xml'
         ($out | Out-String) | Should -Not -Match 'Could not'
+        (Get-ChildItem -LiteralPath $work -Force) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'GetOfficeVersion-Package.ps1 run as a script with -Confirm on a host that cannot prompt' {
+    It 'exits 1 with the confirmation error, reaches no lookup and writes no file' {
+        # -NonInteractive makes ShouldProcess throw for -Confirm. The lookup is not reached when
+        # the output has no "Could not look up" error (on a non-Windows host the lookup would
+        # fail with a registry error; on Windows it would read the registry and download), and no
+        # file is written.
+        $work = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $work
+        $shell = (Get-Process -Id $PID).Path
+        Push-Location -LiteralPath $work
+        try {
+            $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -Confirm 2>&1
+            $code = $LASTEXITCODE
+        }
+        finally {
+            Pop-Location
+        }
+        $text = ($out | Out-String)
+        $code | Should -Be 1 -Because $text
+        $text | Should -Match 'Could not confirm writing'
+        $text | Should -Not -Match 'Could not look up'
+        $text | Should -Not -Match 'Could not write'
         (Get-ChildItem -LiteralPath $work -Force) | Should -BeNullOrEmpty
     }
 }
