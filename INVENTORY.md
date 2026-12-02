@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (196 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (197 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,15 +33,15 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 |---|---|
-| keep | 176 |
+| keep | 177 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 196 |
+| total | 197 |
 
-Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
-version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
-self-contained, inlined wrapper per PR.
+One module-backed wrapper is still in powershell-utilities (malformed PATH). It moves here with its
+module functions inlined, per #55; #56 adds one self-contained, inlined wrapper per PR. The
+drive-health, shadow-storage and Office-version packages have landed.
 
 ## Inventory
 
@@ -186,6 +186,7 @@ self-contained, inlined wrapper per PR.
 | `Packages/Office/Get-TaniumClientTpythonDebug-Package.ps1` | returns the TPython debug flag setting | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Get-TaniumClientVdiSetting-Package.ps1` | reads the Tanium Client VDI settings | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Get-TaniumClientVersion-Package.ps1` | returns the Tanium Client version | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
+| `Packages/Office/GetOfficeVersion-Package.ps1` | looks up the installed Office Click-to-Run build in the online version list and writes the matching entries to FilteredVersions.xml in the current directory as CLIXML; writes no pipeline output, exits 1 with one error on any failure, supports -WhatIf; Windows-only (#155) | platform package | yes | Complete | inlined Get-OfficeC2RVersion and Get-OfficeC2RConfigurationValue from powershell-utilities; Windows only; reads HKLM through the 64-bit registry view; one HTTPS request with a 30 second timeout and no TLS override; else none found | keep |
 | `Packages/Office/New-TaniumClientCustomTag-Package.ps1` | creates custom tags under the Tanium Client Sensor Data registry | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Remove-TaniumClientCustomTag-Package.ps1` | removes custom tags under the Tanium Client Sensor Data registry | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/Office/Remove-TaniumClientSetting-Package.ps1` | removes a Tanium Client registry setting | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
