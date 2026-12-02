@@ -22,6 +22,17 @@ AfterAll {
     Remove-CommandStub -Name Get-CimInstance, New-CimSession, Remove-CimSession
 }
 
+Describe 'Test-Wow64Process' {
+    It 'is true only for a 32-bit process on a 64-bit operating system (real call, no mock)' {
+        $expected = [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess
+        Test-Wow64Process | Should -Be $expected
+        if ([Environment]::Is64BitProcess) {
+            # A 64-bit process is never WOW64, so a dropped inversion would fail here.
+            Test-Wow64Process | Should -BeFalse
+        }
+    }
+}
+
 Describe 'Get-ShadowCimInstance' {
     It 'queries with Get-CimInstance when the process matches the operating system bitness' {
         Mock Test-Wow64Process { $false }
@@ -158,6 +169,16 @@ Describe 'Get-ShadowStorageMaxSize' {
         $result.MaxSpacePercent | Should -Be 5
     }
 
+    It 'uses the first volume when the volume query returns more than one' {
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_Volume' } {
+            [pscustomobject]@{ DeviceID = $script:VolumeId; Capacity = 500GB }
+            [pscustomobject]@{ DeviceID = $script:OtherId; Capacity = 100GB }
+        }
+        $result = Get-ShadowStorageMaxSize
+        $result.MaxSpacePercent | Should -Be 10
+        $result.MaxSpaceGB | Should -Be 50
+    }
+
     It 'throws when the system drive has no shadow storage association' {
         Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_ShadowStorage' } {
             [pscustomobject]@{ Volume = [pscustomobject]@{ DeviceID = $script:OtherId }; MaxSpace = 1GB }
@@ -215,6 +236,13 @@ Describe 'Test-ShadowCimCommandAvailable' {
         Test-ShadowCimCommandAvailable | Should -BeFalse
     }
 
+    It 'is false under WOW64 when only Remove-CimSession is missing' {
+        Mock Test-Wow64Process { $true }
+        Mock Get-Command { [pscustomobject]@{ Name = $Name } } -ParameterFilter { $Name -ne 'Remove-CimSession' }
+        Mock Get-Command { } -ParameterFilter { $Name -eq 'Remove-CimSession' }
+        Test-ShadowCimCommandAvailable | Should -BeFalse
+    }
+
     It 'does not need the session commands in a native-bitness process' {
         Mock Test-Wow64Process { $false }
         Mock Get-Command { [pscustomobject]@{ Name = $Name } } -ParameterFilter { $Name -eq 'Get-CimInstance' }
@@ -230,8 +258,8 @@ Describe 'Get-ShadowStorageMaxSizeResult' {
     }
 
     BeforeEach {
-        # The row interpolates with the current culture, as the pinned source did; pin it so the
-        # expected text is the same on every host.
+        # Start from a known culture; the de-DE test below switches it to prove the row does not
+        # depend on it.
         [System.Globalization.CultureInfo]::CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
         $env:SystemDrive = 'C:'
         Mock Test-Wow64Process { $false }
@@ -318,9 +346,9 @@ Describe 'Get-ShadowStorageMaxSizeResult' {
     }
 
     It 'emits exactly one two-column row object and nothing else on the success stream, for <Case>' -ForEach @(
-        @{ Case = 'success'; Setup = { } }
-        @{ Case = 'a failed query'; Setup = { Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_ShadowStorage' } { throw 'Initialization failure' } } }
-        @{ Case = 'an empty SystemDrive'; Setup = { $env:SystemDrive = '' } }
+        @{ Case = 'success'; Setup = { }; Row = '10|50'; ExitCode = 0 }
+        @{ Case = 'a failed query'; Setup = { Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_ShadowStorage' } { throw 'Initialization failure' } }; Row = 'Error|Could not determine the Shadow Storage MaxSpace'; ExitCode = 0 }
+        @{ Case = 'an empty SystemDrive'; Setup = { $env:SystemDrive = '' }; Row = 'Error|Could not determine the Shadow Storage MaxSpace'; ExitCode = 1 }
     ) {
         & $Setup
         # 4>$null drops the verbose stream, so only the success stream is counted.
@@ -328,6 +356,30 @@ Describe 'Get-ShadowStorageMaxSizeResult' {
         $out.Count | Should -Be 1
         $out[0].Row | Should -Not -Match "[\r\n]"
         @($out[0].Row -split '\|').Count | Should -Be 2
+        # The expected row and exit code prove the case's Setup took effect.
+        $out[0].Row | Should -BeExactly $Row
+        $out[0].ExitCode | Should -Be $ExitCode
+    }
+
+    It 'writes a decimal point under a comma-decimal culture, as the pinned source did (string interpolation is culture-invariant)' {
+        [System.Globalization.CultureInfo]::CurrentCulture = New-Object -TypeName System.Globalization.CultureInfo -ArgumentList 'de-DE'
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_Volume' } {
+            [pscustomobject]@{ DeviceID = $script:VolumeId; Capacity = 300GB }
+        }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_ShadowStorage' } {
+            [pscustomobject]@{ Volume = [pscustomobject]@{ DeviceID = $script:VolumeId }; MaxSpace = 20GB + 123456789 }
+        }
+        $result = Get-ShadowStorageMaxSizeResult
+        $result.Row | Should -BeExactly '6.7|20.11'
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'returns the error row and exit code 1 when SystemDrive is only a backslash' {
+        $env:SystemDrive = '\'
+        $result = Get-ShadowStorageMaxSizeResult
+        $result.Row | Should -BeExactly $script:ErrorRow
+        $result.ExitCode | Should -Be 1
+        Should -Invoke Get-CimInstance -Times 0 -Exactly
     }
 
     It 'puts the exception detail on the verbose stream only, never in the row' {
@@ -338,6 +390,28 @@ Describe 'Get-ShadowStorageMaxSizeResult' {
         $rows = @($all | Where-Object { $_ -isnot [System.Management.Automation.VerboseRecord] })
         $rows.Count | Should -Be 1
         $rows[0].Row | Should -BeExactly $script:ErrorRow
+    }
+}
+
+Describe 'Get-ShadowStorageMaxSizeResult with the real command check' {
+    BeforeAll {
+        $script:SavedSystemDrive = $env:SystemDrive
+    }
+
+    AfterAll {
+        $env:SystemDrive = $script:SavedSystemDrive
+    }
+
+    It 'returns the error row and exit code 1 under WOW64 when Remove-CimSession is unavailable' {
+        $env:SystemDrive = 'C:'
+        Mock Test-Wow64Process { $true }
+        Mock Get-Command { [pscustomobject]@{ Name = $Name } } -ParameterFilter { $Name -ne 'Remove-CimSession' }
+        Mock Get-Command { } -ParameterFilter { $Name -eq 'Remove-CimSession' }
+        Mock Get-CimInstance { throw 'must not be used' }
+        $result = Get-ShadowStorageMaxSizeResult
+        $result.Row | Should -BeExactly $script:ErrorRow
+        $result.ExitCode | Should -Be 1
+        Should -Invoke Get-CimInstance -Times 0 -Exactly
     }
 }
 
