@@ -34,6 +34,7 @@ hosts = [
   "ip-api.com",
   "ipify.org",
   "wmflabs.org",
+  "office365versions.com",
 ]
 
 # RFC 5737 documentation ranges, plus the public DNS resolvers the GeoIP tests use.
