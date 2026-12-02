@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (195 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (196 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,11 +33,11 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 |---|---|
-| keep | 175 |
+| keep | 176 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 195 |
+| total | 196 |
 
 Four module-backed wrappers still in powershell-utilities (drive health, shadow storage, Office
 version, malformed PATH) move here with their module functions inlined, per #55; #56 adds one
@@ -146,6 +146,7 @@ self-contained, inlined wrapper per PR.
 | `Packages/FileSystem/Export-DriveHealthStats2-Package.ps1` | reads SMART attributes with smartctl and writes them to the Tanium Client Tools\DriveHealthStats2\drive-health.txt for the paired Get-DriveHealthStats2 sensor (R-30, #159) | platform package | yes | Complete | inlined Get-DriveHealth/Invoke-Smartctl from powershell-utilities; else none found | keep |
 | `Packages/FileSystem/Get-PrimaryorLoggedInUserProfilePath-Package.ps1` | returns the primary or most recently used user profile path from the Tanium ADQuery inventory | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Packages/FileSystem/Get-TaniumClientFileModificationTime-Package.ps1` | returns the last write time of a file | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
+| `Packages/FileSystem/GetSystemDriveShadowStorageMaxSize-Package.ps1` | outputs the system drive shadow storage maximum size as one two-column row (MaxSpacePercent, MaxSpaceGB); a failed lookup returns one handled error row and exits 0, and a script that cannot run returns it and exits 1; read-only, Windows-only (#154) | platform package | yes | Complete | inlined Get-ShadowStorageMaxSize and the ShadowCim helpers from powershell-utilities; Windows only; reads Win32_ShadowStorage through the 64-bit WMI provider from a 32-bit process; else none found | keep |
 | `Packages/FileSystem/NewSafeDiskCleanUp-Package.ps1` | rate-limited disk cleanup package (cleanup body is a placeholder) | platform package | yes | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | cleanup body is a placeholder comment; state folder set by -VendorName; else none | retire |
 | `Packages/FileSystem/TaniumFileHash-Package.ps1` | outputs the hash of a file (URL-decoded FilePath and HashType parameters), reading System32 through Sysnative on a 32-bit host | platform package | yes | Complete | MACTripleDES/RIPEMD160 accepted on 5.1 only; Sysnative redirect for a 32-bit host; else none found | keep |
 | `Packages/General/BulkSNTix-Package.ps1` | interactive ServiceNow incident generator from a CSV feed | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | Send-MailMessage (removed in 7.x); PSSA false positives (Clear-Host/cls); interactive | retire |
