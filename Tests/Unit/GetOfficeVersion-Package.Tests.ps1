@@ -177,7 +177,6 @@ Describe 'Invoke-OfficeVersionExport' {
         $null = New-Item -ItemType Directory -Path $script:Work
         Push-Location -LiteralPath $script:Work
         $script:OutFile = Join-Path $script:Work 'FilteredVersions.xml'
-        $script:TempFile = "$script:OutFile.tmp"
         Mock Get-OfficeC2RConfigurationValue { @{ VersionToReport = '16.0.17928.20114' } }
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = $script:ListJson } }
     }
@@ -222,7 +221,7 @@ Describe 'Invoke-OfficeVersionExport' {
         $r.Errors.Count | Should -Be 0
         $r.Other.Count | Should -Be 0
         Test-Path -LiteralPath $script:OutFile | Should -BeTrue
-        Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
         $back = @(Import-Clixml -Path $script:OutFile)
         $back.Count | Should -Be 2
         $back[0].Channel | Should -Be 'Current Channel'
@@ -246,7 +245,7 @@ Describe 'Invoke-OfficeVersionExport' {
         $second = Invoke-Export
         $second.Codes[0] | Should -Be 0
         (Get-Content -LiteralPath $script:OutFile -Raw) | Should -BeExactly $once
-        Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
     }
 
     It 'writes an empty list and returns 0 when no entry matches the installed build' {
@@ -324,7 +323,7 @@ Describe 'Invoke-OfficeVersionExport' {
             $r.Errors.Count | Should -Be 1
             "$($r.Errors[0])" | Should -Match 'Could not write .*FilteredVersions\.xml.*disk is full'
             Test-Path -LiteralPath $script:OutFile | Should -BeFalse
-            Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
         }
 
         It 'when moving the finished file into place fails' {
@@ -334,7 +333,7 @@ Describe 'Invoke-OfficeVersionExport' {
             $r.Errors.Count | Should -Be 1
             "$($r.Errors[0])" | Should -Match 'file is in use'
             Test-Path -LiteralPath $script:OutFile | Should -BeFalse
-            Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
         }
 
         It 'when moving the finished file into place writes a non-terminating error' {
@@ -346,7 +345,7 @@ Describe 'Invoke-OfficeVersionExport' {
             $r.Errors.Count | Should -Be 1
             "$($r.Errors[0])" | Should -Match 'non-terminating move error'
             Test-Path -LiteralPath $script:OutFile | Should -BeFalse
-            Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+            @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
         }
 
         It 'when the list has an entry without endOfSupportDate (strict mode 3.0)' {
@@ -369,11 +368,8 @@ Describe 'Invoke-OfficeVersionExport' {
             (Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
         }
 
-        It 'when <Name> is a directory, before any lookup' -ForEach @(
-            @{ Name = 'FilteredVersions.xml'; Leaf = 'FilteredVersions.xml' }
-            @{ Name = 'FilteredVersions.xml.tmp'; Leaf = 'FilteredVersions.xml.tmp' }
-        ) {
-            $dir = Join-Path $script:Work $Leaf
+        It 'when FilteredVersions.xml is a directory, before any lookup' {
+            $dir = $script:OutFile
             $null = New-Item -ItemType Directory -Path $dir
             Set-Content -LiteralPath (Join-Path $dir 'child.txt') -Value 'x'
             $r = Invoke-Export
@@ -405,16 +401,47 @@ Describe 'Invoke-OfficeVersionExport' {
         $r.Errors.Count | Should -Be 1
         "$($r.Errors[0])" | Should -Match 'disk is full'
         (Get-Content -LiteralPath $script:OutFile -Raw).Trim() | Should -BeExactly 'previous good content'
-        Test-Path -LiteralPath $script:TempFile | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $script:Work -Force -Filter '*.tmp') | Should -BeNullOrEmpty
     }
 
-    It 'writes the temporary file in the same directory as the target' {
+    It 'writes a per-run temporary file in the work directory, named FilteredVersions.xml plus 32 hex digits plus .tmp' {
         $script:Seen = $null
         Mock Export-Clixml { $script:Seen = "$LiteralPath"; Set-Content -LiteralPath $LiteralPath -Value 'x' }
         $r = Invoke-Export
         $r.Codes[0] | Should -Be 0
-        $script:Seen | Should -BeExactly $script:TempFile
         (Split-Path -Parent $script:Seen) | Should -BeExactly $script:Work
+        (Split-Path -Leaf $script:Seen) | Should -Match '^FilteredVersions\.xml\.[0-9a-f]{32}\.tmp$'
+    }
+
+    It 'uses a different temporary path on each call' {
+        $script:SeenList = New-Object System.Collections.ArrayList
+        Mock Export-Clixml { $null = $script:SeenList.Add("$LiteralPath"); Set-Content -LiteralPath $LiteralPath -Value 'x' }
+        $null = Invoke-Export
+        $firstCall = @($script:SeenList | Select-Object -Unique)
+        $null = Invoke-Export
+        # The mock runs once per piped record, so compare the distinct paths of each call.
+        $firstCall.Count | Should -Be 1
+        $all = @($script:SeenList | Select-Object -Unique)
+        $all.Count | Should -Be 2
+    }
+
+    It 'leaves an unrelated FilteredVersions.xml.tmp file untouched, on success and on failure' {
+        $other = Join-Path $script:Work 'FilteredVersions.xml.tmp'
+        Set-Content -LiteralPath $other -Value 'someone else'
+        $r = Invoke-Export
+        $r.Codes[0] | Should -Be 0
+        (Get-Content -LiteralPath $other -Raw).Trim() | Should -BeExactly 'someone else'
+        Mock Invoke-WebRequest { throw 'no network' }
+        $r = Invoke-Export
+        $r.Codes[0] | Should -Be 1
+        (Get-Content -LiteralPath $other -Raw).Trim() | Should -BeExactly 'someone else'
+    }
+
+    It 'removes its own temporary file when the lookup fails after the path is chosen' {
+        Mock Invoke-WebRequest { throw 'no network' }
+        $r = Invoke-Export
+        $r.Codes[0] | Should -Be 1
+        @(Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
     }
 
     It 'passes -ErrorAction Stop to Export-Clixml so a write error becomes a failure' {
