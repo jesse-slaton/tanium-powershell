@@ -62,9 +62,9 @@
     after ShouldProcess, so -WhatIf reads nothing and downloads nothing. The write goes to a
     temporary file that is then moved over FilteredVersions.xml, where the source exported straight
     to it; Export-Clixml has -ErrorAction Stop. Any failure writes one error and exits 1, where the
-    source threw (a -File run then also exited 1). Export-Clixml is called with -Path, as in the
-    source, so a current directory whose name contains [ or ] is treated as a wildcard pattern. The
-    script body is one call plus the exit, with the logic in Invoke-OfficeVersionExport. The script
+    source threw (a -File run then also exited 1). Export-Clixml takes -LiteralPath, where the
+    source used -Path, so a current directory whose name contains [ or ] is not read as a wildcard
+    pattern. The script body is one call plus the exit, with the logic in Invoke-OfficeVersionExport. The script
     sets strict mode 3.0. [CmdletBinding()] also makes the script reject unexpected arguments (exit
     1), where the source ignored them; the Tanium package passes none. No TLS setting is changed:
     the request uses the protocols the host enables by default.
@@ -253,7 +253,7 @@ function Invoke-OfficeVersionExport {
     }
 
     try {
-        $records | Export-Clixml -Path $tempPath -ErrorAction Stop
+        $records | Export-Clixml -LiteralPath $tempPath -ErrorAction Stop
         Move-Item -LiteralPath $tempPath -Destination $path -Force -ErrorAction Stop
     }
     catch {

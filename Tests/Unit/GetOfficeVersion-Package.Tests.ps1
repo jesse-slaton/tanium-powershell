@@ -200,6 +200,21 @@ Describe 'Invoke-OfficeVersionExport' {
         }
     }
 
+    It 'writes the file when the current directory name contains wildcard characters' {
+        $bracketed = Join-Path $TestDrive ('[x] ' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $bracketed
+        Push-Location -LiteralPath $bracketed
+        try {
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 0
+            $r.Errors.Count | Should -Be 0
+            (Get-ChildItem -LiteralPath $bracketed -Force).Name | Should -Be @('FilteredVersions.xml')
+        }
+        finally {
+            Pop-Location
+        }
+    }
+
     It 'exports the matching records to FilteredVersions.xml, returns 0 and writes no error' {
         $r = Invoke-Export
         $r.Codes.Count | Should -Be 1
@@ -301,7 +316,7 @@ Describe 'Invoke-OfficeVersionExport' {
 
         It 'when the export fails after writing part of the file' {
             Mock Export-Clixml {
-                Set-Content -LiteralPath $Path -Value 'partial'
+                Set-Content -LiteralPath $LiteralPath -Value 'partial'
                 throw 'The disk is full.'
             }
             $r = Invoke-Export
