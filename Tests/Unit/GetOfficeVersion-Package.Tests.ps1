@@ -368,6 +368,17 @@ Describe 'Invoke-OfficeVersionExport' {
             (Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
         }
 
+        It 'when the list data is null (strict mode 3.0)' {
+            # @($null) is one $null entry, and strict mode throws on its missing fullBuild, so a
+            # null feed is a lookup failure, not an empty list.
+            Mock Invoke-WebRequest { [pscustomobject]@{ Content = '{ "data": null }' } }
+            $r = Invoke-Export
+            $r.Codes[0] | Should -Be 1
+            $r.Errors.Count | Should -Be 1
+            "$($r.Errors[0])" | Should -Match 'Could not look up the installed Office build'
+            (Get-ChildItem -LiteralPath $script:Work -Force) | Should -BeNullOrEmpty
+        }
+
         It 'when FilteredVersions.xml is a directory, before any lookup' {
             $dir = $script:OutFile
             $null = New-Item -ItemType Directory -Path $dir
