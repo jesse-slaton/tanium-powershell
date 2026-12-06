@@ -55,3 +55,12 @@ Dependencies/
 # Generated WinGet package output (Get-WinGetPackage.ps1); keep only the generator
 Admin/Software/WinGetPackage/*
 !Admin/Software/WinGetPackage/Get-WinGetPackage.ps1
+
+# Gortex code-intelligence output (machine-local; `gortex init` regenerates it)
+.claude/skills/generated/
+.agents/skills/gortex-*/
+.github/skills/gortex-*/
+.opencode/skills/gortex-*/
+/opencode.json
+/.vscode/mcp.json
+/AGENTS.md
