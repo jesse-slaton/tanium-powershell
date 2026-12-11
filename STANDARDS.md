@@ -296,19 +296,17 @@ Checked by review (deferred to #69).
 
 Rule: a sensor's script body is stored in the Tanium console and sent to endpoints
 as text. It has no payload of its own, so it cannot dot-source a file shipped beside
-it. Shared code reaches a sensor in one of two ways:
+it. A sensor MUST NOT depend on any module or script file that is not in-box with
+Windows PowerShell 5.1 on Windows (in-box modules such as `Microsoft.PowerShell.*`,
+`CimCmdlets`, `Storage` and `NetAdapter` are fine). That covers `Import-Module`,
+`#Requires -Modules`, `using module`, autoloading from `$env:PSModulePath`, and
+dot-sourcing a file a platform package installed: nothing guarantees the module or
+file is present, or the right version, on every endpoint the sensor reaches.
 
-1. Inlined at build time (the default): the build step (issue #68) pastes the shared
-   file into the sensor body between `# region shared-<name> <version> <sha256>`
-   markers, and CI fails on a stale copy. A fix means updating every sensor that
-   carries it in the console.
-2. `Import-Module` of a module already on the endpoint (possible, not yet confirmed;
-   check in #69): a platform package installs the module to a fixed, admin-only
-   path, and the sensor imports it by full path. This patches in one place, but
-   every sensor then depends on that package having run, and on the endpoint having
-   the right version. A sensor whose import fails must return its defined error row
-   (rule R-21), never an empty result. The path must be writable only by
-   administrators and SYSTEM.
+Shared code reaches a sensor only by being inlined into the sensor body: by hand
+today, and by the build step (issue #68) once it lands, which pastes the shared file
+between `# region shared-<name> <version> <sha256>` markers and fails CI on a stale
+copy. A fix means updating every sensor that carries it in the console.
 
 Keep shared code in sensors to small, stable, read-only helpers. Sensors do not log.
 
@@ -318,8 +316,9 @@ imports a powershell-utilities module, even one already on the endpoint. It inli
 the function it calls and every private helper that function reaches, with the code
 unchanged (help may be shortened), and its `.NOTES` names each source file:
 `Imported from jesse-slaton/powershell-utilities at <full 40-character sha>, from <file>[, <file>].`
-Reopen this only when #69 confirms module import from sensors and `TPowershell.exe`
-and a signed, versioned module install package exists.
+For sensors this is permanent (above). For packages, reopen it only when #69
+confirms module import under `TPowershell.exe` and a signed, versioned module install
+package exists.
 Why: nothing delivers modules to endpoints, so an import would fail there; a pinned
 copy keeps the code 5.1-compatible and testable here while powershell-utilities
 moves to PowerShell 7 only. The cost is that a later fix there does not reach
@@ -327,9 +326,9 @@ endpoints until it is ported by hand. The full analysis (options, deploy-by-path
 versioning, 5.1 compatibility) is the decision comment on #55:
 https://github.com/jesse-slaton/tanium-powershell/issues/55#issuecomment-7296510543
 
-Checked by review (the #68 build step and CI stale-copy failure, and the #69 host
-confirmation, are not yet landed). Reviewers check that each inlined copy from
-powershell-utilities carries the provenance line.
+Checked by review (the #68 build step and CI stale-copy failure are not yet landed).
+Reviewers check that each inlined copy from powershell-utilities carries the
+provenance line, and that no sensor depends on a module or file that is not in-box.
 
 ## Sensors
 
