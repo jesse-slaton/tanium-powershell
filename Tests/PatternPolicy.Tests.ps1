@@ -67,6 +67,7 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'a write in the else branch'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x')) { 'ok' } else { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an abbreviated -Path'; Rule = 'literal-path'; Text = "Get-Content -Pa `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an abbreviated switch before a positional path'; Rule = 'literal-path'; Text = "Get-Content -Ver `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'an Out-File -FilePath'; Rule = 'literal-path'; Text = "Out-File -FilePath `$probe -Encoding utf8"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'SilentlyContinue before 2>&1'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'SilentlyContinue'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'Continue in a nested function'; Rule = 'test-child-stderr'; Text = "function Inner { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'Continue in an unexecuted branch'; Rule = 'test-child-stderr'; Text = "if (`$false) { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }

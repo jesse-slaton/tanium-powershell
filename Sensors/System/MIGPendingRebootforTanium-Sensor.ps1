@@ -1,4 +1,4 @@
-if ($env:PROCESSOR_ARCHITEW6432 -eq "AMD64") {
+﻿if ($env:PROCESSOR_ARCHITEW6432 -eq "AMD64") {
     if ($myInvocation.Line) {
         &"$env:WINDIR\sysnative\windowspowershell\v1.0\powershell.exe" -NonInteractive -NoProfile $myInvocation.Line
     }else{
@@ -222,7 +222,7 @@ Function Get-PendingReboot {
                 Write-Warning "$Computer`: $_"
                 ## If $ErrorLog, log the file to a user specified location/path
                 If ($ErrorLog) {
-                    Out-File -InputObject "$Computer`,$_" -FilePath $ErrorLog -Append
+                    Out-File -InputObject "$Computer`,$_" -LiteralPath $ErrorLog -Append
                 }				
             }			
         }## End Foreach ($Computer in $ComputerName)			

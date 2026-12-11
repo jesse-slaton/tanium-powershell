@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Fetches WinGet package information and generates Tanium Deploy packages.
 
@@ -826,14 +826,14 @@ try {
             # Copy dependency file to its package directory
             $depSourcePath = Join-Path $packageDir $depFile
             if (Test-Path $depSourcePath) {
-                Copy-Item -Path $depSourcePath -Destination $depPackageDir -Force
+                Copy-Item -LiteralPath $depSourcePath -Destination $depPackageDir -Force
                 Write-Verbose "Copied $depFile to $depPackageDir"
             }
 
             # Calculate dependency file SHA256
             $depSha256 = $null
             $depFilePath = Join-Path $depPackageDir $depFile
-            if (Test-Path $depFilePath) {
+            if (Test-Path -LiteralPath $depFilePath) {
                 try {
                     $hash = Get-FileHash -Path $depFilePath -Algorithm SHA256 -ErrorAction Stop
                     $depSha256 = $hash.Hash
@@ -855,7 +855,7 @@ try {
                 -AllInOne $false
 
             $depInstallScriptPath = Join-Path $depPackageDir $depInstallScriptName
-            $depInstallScript | Out-File -FilePath $depInstallScriptPath -Encoding UTF8
+            $depInstallScript | Out-File -LiteralPath $depInstallScriptPath -Encoding UTF8
             Write-Verbose "Created install script: $depInstallScriptPath"
 
             # Generate remove script for dependency
@@ -867,12 +867,12 @@ try {
                 -AllInOne $false
 
             $depRemoveScriptPath = Join-Path $depPackageDir $depRemoveScriptName
-            $depRemoveScript | Out-File -FilePath $depRemoveScriptPath -Encoding UTF8
+            $depRemoveScript | Out-File -LiteralPath $depRemoveScriptPath -Encoding UTF8
             Write-Verbose "Created remove script: $depRemoveScriptPath"
 
             # Calculate dependency disk space requirements
             $depDiskSpaceMB = 100  # default
-            if (Test-Path $depFilePath) {
+            if (Test-Path -LiteralPath $depFilePath) {
                 $depFileSizeMB = (Get-Item $depFilePath).Length / 1MB
                 $multiplier = if ($defaults.requirements.diskSpaceMultiplier) {
                     $defaults.requirements.diskSpaceMultiplier
@@ -916,7 +916,7 @@ try {
             }
 
             $depMetadataPath = Join-Path $depPackageDir "tanium-deploy-metadata.json"
-            $depMetadata | ConvertTo-Json -Depth 10 | Out-File -FilePath $depMetadataPath -Encoding UTF8
+            $depMetadata | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $depMetadataPath -Encoding UTF8
             Write-Verbose "Created metadata: $depMetadataPath"
 
             Write-Host "    Created Tanium package: dependencies/$depProductName/$depVersion/$Scope/" -ForegroundColor Green
@@ -952,9 +952,9 @@ catch {
 }
 finally {
     # Clean up incomplete package directory
-    if (-not $packageCompleted -and $packageDir -and (Test-Path $packageDir)) {
+    if (-not $packageCompleted -and $packageDir -and (Test-Path -LiteralPath $packageDir)) {
         Write-Host "`nCleaning up incomplete package directory..." -ForegroundColor Yellow
-        Remove-Item -Path $packageDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $packageDir -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host "Package directory removed" -ForegroundColor Green
     }
 }

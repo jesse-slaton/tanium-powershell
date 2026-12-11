@@ -404,6 +404,9 @@ function Get-PatternFinding {
             $pathArgument = $null
             if ($detail.Parameters.ContainsKey('Path')) {
                 $pathArgument = $detail.Parameters['Path']
+            } elseif ($detail.Parameters.ContainsKey('FilePath')) {
+                # Out-File names its path parameter -FilePath.
+                $pathArgument = $detail.Parameters['FilePath']
             } elseif ($detail.Positional.Count -gt 0) {
                 $metadata = Get-CommandMetadata -Name $name
                 $first = $null

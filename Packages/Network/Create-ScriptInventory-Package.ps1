@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Creates a comprehensive inventory of PowerShell scripts in the repository
@@ -339,7 +339,7 @@ foreach ($script in $top10) {
     [void]$sb.AppendLine("$($script.FileName) - $($script.LineCount) lines")
 }
 
-$sb.ToString() | Out-File -FilePath $SummaryOutput -Encoding UTF8
+$sb.ToString() | Out-File -LiteralPath $SummaryOutput -Encoding UTF8
 Write-Host "Summary exported to: $SummaryOutput" -ForegroundColor Green
 
 Write-Host "`n========================================" -ForegroundColor Cyan
