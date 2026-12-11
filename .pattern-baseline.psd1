@@ -3,7 +3,9 @@
 # not fail), on an entry that records more than the tree has, and on an entry added or
 # raised over the base ref or an error-level finding replacing a baselined one at the same
 # count (a warning replacement is reported but does not fail), so the baseline only shrinks.
-# The rules and their defaults live in Tools/Test-ScriptPatterns.ps1.
+# The comparison is skipped when no base ref resolves, for example in a shallow checkout without
+# the base branch; pass -BaselineBase in that case. The rules and their defaults live in
+# Tools/Test-ScriptPatterns.ps1.
 @{
     'Admin/Deploy/Add-TaniumClientDeploySelfService-Package.ps1' = @{
         'literal-path' = 1

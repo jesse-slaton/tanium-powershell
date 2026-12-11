@@ -64,8 +64,10 @@
 
 .PARAMETER BaselineBase
     Git ref whose baseline is the floor for this one: a PR may lower a count or remove an entry,
-    never add or raise one. Defaults to origin/<base branch> (GITHUB_BASE_REF) or origin/main; a
-    ref with no baseline, such as the commit that first adds the file, is skipped.
+    never add or raise one. Defaults to origin/<base branch> (GITHUB_BASE_REF) or origin/main.
+    When no ref resolves, the base comparison is skipped and a same-count replacement is not
+    reported; pass this parameter when a shallow checkout lacks the base branch. A ref that does
+    not yet contain the gate itself, such as the commit that first adds it, also skips it.
 
 .PARAMETER PassThru
     Emit the finding objects instead of printing lines, and never exit. For tests.
@@ -746,6 +748,11 @@ function Get-PatternFinding {
                         $target.Extent.EndOffset -ge $parent.Extent.EndOffset
                 }
                 if (-not $immediate) { break }
+            }
+            if ($parent -is [System.Management.Automation.Language.PipelineAst] -and
+                $parent.PSObject.Properties['Background'] -and $parent.Background) {
+                # A background pipeline runs in a job; a throw there does not reach an outer catch.
+                break
             }
             if ($parent -is [System.Management.Automation.Language.TryStatementAst]) {
                 # Only the try body is protected; a throw in catch or finally is not caught there.

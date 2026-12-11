@@ -522,7 +522,9 @@ folders, skipped paths, and a `[severity]` table. Findings that predate the gate
 warning is reported but does not fail by itself); an entry that records more than the tree has
 fails; and an entry added or raised over the base, or an error-level finding that replaces a
 baselined one at the same count, also fails because the gate compares both the baseline and the
-findings with the base ref. A warning replacement is reported but does not fail. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
+findings with the base ref. A warning replacement is reported but does not fail. The base
+comparison needs a resolvable base ref: a shallow checkout without the base branch skips it, so
+pass `-BaselineBase <ref>` when the gate cannot resolve one. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
 off.
 
 Checked by #176.
