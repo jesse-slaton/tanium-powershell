@@ -411,8 +411,16 @@ function InvokeWPRSession {
             # wpr -start exited nonzero, so no trace of ours exists: run nothing and say nothing.
             $outcome = if ($traceOwned) { 'Started' } else { Get-WprStartOutcome -Process $wprProcess -WaitMilliseconds 10000 }
             if ($outcome -ne 'Failed') {
-                # One prompt for the whole cleanup, not one per attempt.
-                if ($PSCmdlet.ShouldProcess("WPR instance $instanceName", 'Cancel WPR recording')) {
+                # One prompt for the whole cleanup, not one per attempt. A non-interactive
+                # -Confirm throws, and this is a finally block: do not let that escape.
+                $cancelConfirmed = $false
+                try {
+                    $cancelConfirmed = $PSCmdlet.ShouldProcess("WPR instance $instanceName", 'Cancel WPR recording')
+                }
+                catch {
+                    Write-Verbose "Cleanup of WPR instance $instanceName was not confirmed: $($_.Exception.Message)"
+                }
+                if ($cancelConfirmed) {
                     # With a process object and an unknown outcome the trace may still be
                     # starting, so a nonzero cancel is ambiguous (not created yet, or never
                     # created): wait and try again, up to three attempts. Otherwise one attempt.

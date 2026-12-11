@@ -15,5 +15,6 @@ steps = [
   { name = "pester", run = "pwsh -NoProfile -File ./Tools/Invoke-PesterGate.ps1", skip_if_absent = "pwsh" },
   { name = "characters", run = "pwsh -NoProfile -File ./Tools/Test-TrackedCharacters.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "identifiers", run = "pwsh -NoProfile -File ./Tools/Test-TrackedIdentifiers.ps1", skip_if_absent = "pwsh", pure = true },
+  { name = "patterns", run = "pwsh -NoProfile -File ./Tools/Test-ScriptPatterns.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "actionlint", run = "actionlint", skip_if_absent = "actionlint", pure = true },
 ]

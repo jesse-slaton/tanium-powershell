@@ -50,7 +50,7 @@ Catch {
 }
 
 Try {
-    $TestContent = ConvertFrom-Json (Get-Content -Path $CertJSON -Raw -ErrorAction Stop)
+    $TestContent = ConvertFrom-Json (Get-Content -LiteralPath $CertJSON -Raw -ErrorAction Stop)
 }
 Catch {
     Write-Error "Failed to export content"

@@ -493,3 +493,32 @@ shrinks. A PR that edits a file makes that file compliant and removes its baseli
 entries in the same PR.
 
 Checked by #44.
+
+### Pattern gate
+
+`Tools/Test-ScriptPatterns.ps1` parses every tracked `.ps1` and `.psm1` and fails on code patterns
+that keep reaching review (#176). It prints `path:line rule message`, exits 1 on a new error-level
+finding or a stale baseline entry, and 0 otherwise.
+
+| Rule | Severity | Detects |
+| --- | --- | --- |
+| `move-force-replace` | error | `Move-Item -Force` in `Packages/` or `Sensors/` (not a transactional replacement) |
+| `literal-path` | error | a variable given to `-Path`, or positionally, where `-LiteralPath` exists |
+| `web-timeout` | error | `Invoke-WebRequest` or `Invoke-RestMethod` without `-TimeoutSec` |
+| `shouldprocess-try` | error | `$PSCmdlet.ShouldProcess` outside a `try` |
+| `silentlycontinue-comment` | error | `-ErrorAction SilentlyContinue`/`Ignore`, or a preference set to them, with no comment on the line or the line above |
+| `ps51-syntax` | error | ternary, `??`/`??=`, `&&`/`\|\|`, `?.`/`?[]`, and on 5.1 any parse error |
+| `fixed-temp-name` | warning | a string constant ending in `.tmp` |
+| `nested-confirm` | warning | a file write in a `SupportsShouldProcess` function outside the gate, without `-WhatIf:$false -Confirm:$false` |
+| `test-child-stderr` | warning | in `Tests/`, `2>&1` in a block without `$ErrorActionPreference = 'Continue'` |
+
+Suppress one line with `# pattern-ok: <rule-id> <reason>` on the line or the line above. A
+suppression with no reason, or naming an unknown rule, is itself a finding.
+
+Per-repository scope and severity overrides live in `.pattern-gate.toml`: the endpoint and test
+folders, skipped paths, and a `[severity]` table. Findings that predate the gate are recorded in
+`.pattern-baseline.psd1`, one count per file and rule; a new occurrence fails, an entry that
+records more than the tree has fails, and an entry added or increased over the base branch fails,
+so the baseline only shrinks (R-31). The internal `suppression` rule cannot be turned off.
+
+Checked by #176.

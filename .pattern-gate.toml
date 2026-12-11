@@ -1,0 +1,13 @@
+# Per-repository settings for Tools/Test-ScriptPatterns.ps1 (#176). The rules live in the script;
+# this file only says where endpoint and test code are. A key that the script does not understand
+# is an error, so a typo cannot silently weaken the gate.
+#
+# move-force-replace applies to code that runs on an endpoint: a failed Move-Item -Force is not a
+# transactional replacement there. test-child-stderr applies to the test tree, where a native
+# command captured with 2>&1 needs $ErrorActionPreference = 'Continue' on 5.1.
+endpoint = ["Packages/", "Sensors/"]
+test = ["Tests/"]
+
+# Paths no rule scans. Fixtures may contain a pattern on purpose; vendored code is not ours to
+# change. Nothing is listed today.
+skip = []

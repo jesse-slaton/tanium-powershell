@@ -599,6 +599,9 @@ Describe 'GetOfficeVersion-Package.ps1 run as a script with -WhatIf' {
         $shell = (Get-Process -Id $PID).Path
         Push-Location -LiteralPath $work
         try {
+            # 5.1 under the CI shell's Stop preference turns the child's stderr into a
+            # terminating error; capture with the preference relaxed.
+            $ErrorActionPreference = 'Continue'
             $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -WhatIf 2>&1
             $code = $LASTEXITCODE
         }

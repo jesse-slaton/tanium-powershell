@@ -1,4 +1,4 @@
-# NOTE: the repository list this script once required is not a dependency list: no tracked script
+﻿# NOTE: the repository list this script once required is not a dependency list: no tracked script
 # loads those repositories, and Windows-Secure-Host-Baseline is archived upstream (see EXTERNAL_REPOS.txt).
 # NOTE (M4 inventory, #30): one-time reorganization tooling; its text names the archived Windows-Secure-Host-Baseline repo; retired by the archive part of INVENTORY-FOLLOWUPS.md, do not extend.
 
@@ -599,7 +599,9 @@ function Move-ExternalRepositories {
 
         if ($PSCmdlet.ShouldProcess($repo.OriginalPath, "Move to $($repo.NewPath)")) {
             try {
-                Move-Item -Path $repo.OriginalPath -Destination $repo.NewPath -Force
+                # The target was confirmed absent above, so no -Force is needed; -Force on
+                # Move-Item is not a transactional replacement on Windows PowerShell.
+                Move-Item -LiteralPath $repo.OriginalPath -Destination $repo.NewPath
                 Write-Log "Moved external repo: $($repo.Name)" -Level Success
                 $script:Stats.ExternalReposMoved++
 
@@ -964,7 +966,7 @@ function Copy-DocumentationFiles {
         if (Test-Path $sourcePath) {
             $targetPath = Join-Path (Join-Path $taniumPath "docs") $doc
             if ($PSCmdlet.ShouldProcess($targetPath, "Copy documentation")) {
-                Copy-Item -Path $sourcePath -Destination $targetPath -Force
+                Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Force
                 Write-Log "Copied to Tanium repo: $doc"
             }
         }
@@ -981,10 +983,10 @@ function Copy-DocumentationFiles {
 
     foreach ($doc in $utilityDocs) {
         $sourcePath = Join-Path $SourcePath $doc
-        if (Test-Path $sourcePath) {
+        if (Test-Path -LiteralPath $sourcePath) {
             $targetPath = Join-Path (Join-Path $utilitiesPath "docs") $doc
             if ($PSCmdlet.ShouldProcess($targetPath, "Copy documentation")) {
-                Copy-Item -Path $sourcePath -Destination $targetPath -Force
+                Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Force
                 Write-Log "Copied to Utilities repo: $doc"
             }
         }
@@ -992,11 +994,11 @@ function Copy-DocumentationFiles {
 
     # Copy PSScriptAnalyzer settings
     $analyzerSettings = Join-Path $SourcePath ".PSScriptAnalyzerSettings.psd1"
-    if (Test-Path $analyzerSettings) {
+    if (Test-Path -LiteralPath $analyzerSettings) {
         foreach ($repoPath in @($taniumPath, $utilitiesPath)) {
             $targetPath = Join-Path $repoPath ".PSScriptAnalyzerSettings.psd1"
             if ($PSCmdlet.ShouldProcess($targetPath, "Copy PSScriptAnalyzer settings")) {
-                Copy-Item -Path $analyzerSettings -Destination $targetPath -Force
+                Copy-Item -LiteralPath $analyzerSettings -Destination $targetPath -Force
             }
         }
     }
@@ -1060,14 +1062,14 @@ Install with: Install-Module <ModuleName> -Scope CurrentUser
     foreach ($repoPath in @($taniumPath, $utilitiesPath)) {
         $externalReposPath = Join-Path $repoPath "EXTERNAL_REPOS.txt"
         if ($PSCmdlet.ShouldProcess($externalReposPath, "Create external repos list")) {
-            $externalReposList | Out-File -FilePath $externalReposPath -Encoding UTF8 -Force
+            $externalReposList | Out-File -LiteralPath $externalReposPath -Encoding UTF8 -Force
             Write-Log "Created: $externalReposPath"
         }
 
         # Update README.md with Prerequisites section
         $readmePath = Join-Path $repoPath "README.md"
-        if (Test-Path $readmePath) {
-            $readmeContent = Get-Content $readmePath -Raw
+        if (Test-Path -LiteralPath $readmePath) {
+            $readmeContent = Get-Content -LiteralPath $readmePath -Raw
             if ($readmeContent -notmatch '## Prerequisites') {
                 $prerequisitesSection = @"
 
@@ -1093,7 +1095,7 @@ Some scripts depend on external repositories. See ``EXTERNAL_REPOS.txt`` for:
 "@
                 $readmeContent = $readmeContent -replace '(## Getting Started)', "$prerequisitesSection`n`$1"
                 if ($PSCmdlet.ShouldProcess($readmePath, "Update README with prerequisites")) {
-                    $readmeContent | Out-File -FilePath $readmePath -Encoding UTF8 -Force
+                    $readmeContent | Out-File -LiteralPath $readmePath -Encoding UTF8 -Force
                     Write-Log "Updated README with prerequisites: $readmePath"
                 }
             }

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Fetches Windows updates from Microsoft Update Catalog and generates Tanium Deploy packages.
 
@@ -350,7 +350,7 @@ try {
         -DownloadUrl $primaryDownloadUrl
 
     $metadataPath = Join-Path $packageDir $metadataFile
-    $metadata | ConvertTo-Json -Depth 10 | Out-File -FilePath $metadataPath -Encoding UTF8
+    $metadata | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $metadataPath -Encoding UTF8
     Write-Host "Created: $metadataFile" -ForegroundColor Green
 
     # Generate README
@@ -360,7 +360,7 @@ try {
         -RemoveScript $removeScriptName -MetadataFile $metadataFile
 
     $readmePath = Join-Path $packageDir "README.md"
-    $readmeContent | Out-File -FilePath $readmePath -Encoding UTF8
+    $readmeContent | Out-File -LiteralPath $readmePath -Encoding UTF8
     Write-Host "Created: README.md" -ForegroundColor Green
 
     # Display summary
@@ -396,9 +396,9 @@ catch {
 }
 finally {
     # Clean up incomplete package directory
-    if (-not $packageCompleted -and (Test-Path $packageDir)) {
+    if (-not $packageCompleted -and (Test-Path -LiteralPath $packageDir)) {
         Write-Host "`nCleaning up incomplete package directory..." -ForegroundColor Yellow
-        Remove-Item -Path $packageDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $packageDir -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host "Package directory removed" -ForegroundColor Green
     }
 }

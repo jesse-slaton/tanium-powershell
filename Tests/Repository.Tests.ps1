@@ -25,8 +25,11 @@ BeforeDiscovery {
     # A module manifest is a .psd1 named after its folder (Modules/Name/Name.psd1). Any other
     # tracked .psd1 must be listed in the test below as a known non-manifest data file.
     $script:manifests = foreach ($relative in $script:tracked) {
-        if ($relative -match '(?i)\.psd1$' -and
-            [System.IO.Path]::GetFileNameWithoutExtension($relative) -ceq (Split-Path -Leaf (Split-Path -Parent $relative))) {
+        if ($relative -notmatch '(?i)\.psd1$') { continue }
+        # A root-level data file has no parent folder to name the manifest; Split-Path -Leaf on an
+        # empty parent throws, so check the parent first.
+        $parent = Split-Path -Parent -Path $relative
+        if ($parent -and [System.IO.Path]::GetFileNameWithoutExtension($relative) -ceq (Split-Path -Leaf -Path $parent)) {
             @{ RelativePath = $relative }
         }
     }
@@ -147,11 +150,12 @@ Describe 'Repository: module manifests' {
     }
 
     It 'has no tracked .psd1 that is not a module manifest (add a deliberate exception here if one is needed)' {
-        # Known non-manifest .psd1 data files; none today.
-        $dataFiles = @()
+        # Known non-manifest .psd1 data files. The pattern gate's shrinking baseline is data.
+        $dataFiles = @('.pattern-baseline.psd1')
         $manifestPaths = @($script:trackedFiles | Where-Object {
-                $_ -match '(?i)\.psd1$' -and
-                [System.IO.Path]::GetFileNameWithoutExtension($_) -ceq (Split-Path -Leaf (Split-Path -Parent $_))
+                if ($_ -notmatch '(?i)\.psd1$') { return $false }
+                $parent = Split-Path -Parent -Path $_
+                return ($parent -and [System.IO.Path]::GetFileNameWithoutExtension($_) -ceq (Split-Path -Leaf -Path $parent))
             })
         $other = @($script:trackedFiles | Where-Object { $_ -match '(?i)\.psd1$' -and $_ -cnotin $manifestPaths -and $_ -cnotin $dataFiles })
         $other | Should -BeNullOrEmpty -Because ('a .psd1 outside the Modules/Name/Name.psd1 layout is not checked as a manifest: ' + ($other -join '; '))

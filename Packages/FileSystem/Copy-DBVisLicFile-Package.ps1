@@ -1,4 +1,4 @@
-# The license holder is supplied by the caller; nothing about an organization is stored here.
+﻿# The license holder is supplied by the caller; nothing about an organization is stored here.
 # The seal below stays REDACTED: paste your own license block to use a real key.
 param (
     [string]$LicenseName = 'Example Organization, Inc.',
@@ -41,7 +41,7 @@ If (!(Test-Path -Path $CachePath)) {
 
 Try {
     Write-Host ("Replacing dbvis.license in the .dbvis folder:  " + $CachePath)
-    $DBVisLicense | Out-File -FilePath "$CachePath\dbvis.license" -Encoding utf8 -Force
+    $DBVisLicense | Out-File -LiteralPath "$CachePath\dbvis.license" -Encoding utf8 -Force
 }
 Catch {
     Write-Error ("Couldn't replace dbvis.license in .dbvis folder:  " + $CachePath)
