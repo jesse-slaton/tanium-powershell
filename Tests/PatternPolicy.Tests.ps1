@@ -67,6 +67,7 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'ShouldProcess in a catch block'; Rule = 'shouldprocess-try'; Text = "try { 'x' } catch { `$PSCmdlet.ShouldProcess('probe') }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a write in the else branch'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x')) { 'ok' } else { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a negated ShouldProcess gate'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (-not `$PSCmdlet.ShouldProcess('x')) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a mixed inverted and positive ShouldProcess'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (-not `$PSCmdlet.ShouldProcess('a') -or `$PSCmdlet.ShouldProcess('b')) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a ShouldProcess compared to false'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -eq `$false) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'ShouldProcess in a deferred script block'; Rule = 'shouldprocess-try'; Text = "try { `$work = { `$PSCmdlet.ShouldProcess('x') } } catch { 'x' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a later Stop preference'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'Continue'`n`$ErrorActionPreference = 'Stop'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
@@ -206,11 +207,12 @@ fixed-temp-name = "error"
         @(Get-FindingIncrease -Current $current -Base $base).Count | Should -Be 0
     }
 
-    It 'gives a suppression finding a fingerprint' {
-        $text = "# pattern-ok: literal-path:because`nTest-Path -Path `$probe"
-        $finding = @(Get-PatternFixtureFinding -Text $text | Where-Object { $_.Rule -eq 'suppression' })
+    It 'gives a suppression finding a fingerprint of its comment' {
+        $first = @(Get-PatternFixtureFinding -Text "# pattern-ok: literal-path:because`nTest-Path -Path `$probe" | Where-Object { $_.Rule -eq 'suppression' })
+        $second = @(Get-PatternFixtureFinding -Text "# pattern-ok: literal-path:since`nTest-Path -Path `$probe" | Where-Object { $_.Rule -eq 'suppression' })
 
-        $finding[0].Code | Should -Not -BeNullOrEmpty
+        $first[0].Code | Should -Not -BeNullOrEmpty
+        $first[0].Code | Should -Not -Be $second[0].Code
     }
 
     It 'reports a raised baseline entry' {

@@ -256,9 +256,11 @@ function Test-PositiveShouldProcess {
             }
             $parent = $parent.Parent
         }
-        if (-not $negated) { return $true }
+        # A condition that inverts any call is not a reliable gate, even if another call is
+        # positive: short-circuiting can reach the write when the inverted call says no.
+        if ($negated) { return $false }
     }
-    return $false
+    return @($calls).Count -gt 0
 }
 
 function Resolve-ParameterName {
@@ -419,6 +421,7 @@ function Get-SuppressionMarker {
             Line   = $item.Extent.StartLineNumber
             Rule   = $rule
             Reason = $reason
+            Code   = Get-CodeHash -Text $item.Text
             Valid  = ($match.Success -and $reason -and $script:DefaultSeverity.ContainsKey($rule))
         }
     }
@@ -446,7 +449,7 @@ function Get-SuppressionFinding {
                 Line    = $marker.Line
                 Rule    = 'suppression'
                 Message = $message
-                Code    = Get-CodeHash -Text $marker.Rule
+                Code    = $marker.Code
             }
         }
     }
@@ -1041,7 +1044,8 @@ function Get-GitBlobText {
     # StreamReader with BOM detection matches File.ReadAllText for UTF-8, UTF-16 and UTF-32 in
     # both byte orders, and strips the mark either way.
     $stream = New-Object -TypeName System.IO.MemoryStream -ArgumentList @(, $buffer.ToArray())
-    $reader = New-Object -TypeName System.IO.StreamReader -ArgumentList @($stream, $true)
+    $utf8 = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList @($false, $false)
+    $reader = New-Object -TypeName System.IO.StreamReader -ArgumentList @($stream, $utf8, $true)
     try {
         return $reader.ReadToEnd()
     } finally {
@@ -1249,8 +1253,14 @@ try {
         # The checked-in baseline may only shrink, and the source may only lose findings: a raised
         # entry and a replaced finding are both failures.
         $relativeBaseline = Get-RepoRelativePath -Path $baselinePath -Root $top
-        $baseBaseline = Get-BaselineFromRef -RepoRoot $top -Ref $baseRef -RelativePath $relativeBaseline
-        if ($baseBaseline) { $increase += @(Get-BaselineIncrease -Baseline $baseline -Base $baseBaseline) }
+        $gateAtBase = Invoke-GitText -RepoRoot $top -Argument @('cat-file', '-e', ('{0}:Tools/Test-ScriptPatterns.ps1' -f $baseRef))
+        if ($gateAtBase.ExitCode -eq 0) {
+            # Once the gate exists at the base, a missing baseline means an empty one: no entry
+            # may be added. Only the adoption PR, which adds the gate too, skips this.
+            $baseBaseline = Get-BaselineFromRef -RepoRoot $top -Ref $baseRef -RelativePath $relativeBaseline
+            if (-not $baseBaseline) { $baseBaseline = @{} }
+            $increase += @(Get-BaselineIncrease -Baseline $baseline -Base $baseBaseline)
+        }
 
         $paths = @($result.Findings | ForEach-Object { $_.Path } | Sort-Object -Unique)
         $baseCounts = Get-BaseFindingCount -RepoRoot $top -Ref $baseRef -Settings $settings -Path $paths
