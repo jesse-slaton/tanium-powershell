@@ -2,23 +2,25 @@
 
 <#
 .SYNOPSIS
-    Saves the online version list entries for the installed Office Click-to-Run build as CLIXML.
+    Saves the Office release feed entries for the installed Office Click-to-Run build as CLIXML.
 
 .DESCRIPTION
     Kept at this path and name for the deployment package that runs it. Reads the installed
-    Office Click-to-Run build (VersionToReport) from the registry, looks it up in the online
-    Office version list, and writes the matching list entries to FilteredVersions.xml in the
-    current directory with Export-Clixml. Each entry has the properties Version, Channel,
-    Build ([version]), ReleaseDate and EndOfSupportDate. Read the file back with
-    Import-Clixml -Path .\FilteredVersions.xml.
+    Office Click-to-Run build (VersionToReport) from the registry, looks it up in Microsoft's
+    Office Click-to-Run release feed, and writes the matching feed entries to
+    FilteredVersions.xml in the current directory with Export-Clixml. Each entry has the
+    properties Version ([string]), Channel ([string]), Build ([version]), ReleaseDate
+    ([datetime], the UTC date) and EndOfSupportDate ([datetime], the UTC date, or '' when the
+    feed has none). Read the file back with Import-Clixml -Path .\FilteredVersions.xml.
 
     The file is written to a temporary file in the same directory and then moved over
-    FilteredVersions.xml, so the earlier file is replaced only after a complete export succeeds. When no list entry matches the installed build, the file is written with no
-    entries and the script exits 0. Writes nothing to the success stream.
+    FilteredVersions.xml, so the earlier file is replaced only after a complete export succeeds. When no feed entry matches the installed build
+    (the feed lists a rolling window of recent builds, so an older build matches nothing), the
+    file is written with no entries and the script exits 0. Writes nothing to the success stream.
 
     When the installed build cannot be read (Office Click-to-Run is not installed, VersionToReport
-    is not a version, or the registry read fails), the list cannot be downloaded, or the file
-    cannot be written, the script writes one error to the error stream and exits 1. Nothing is
+    is not a version, or the registry read fails), the feed cannot be downloaded or is not in the
+    expected shape, or the file cannot be written, the script writes one error to the error stream and exits 1. Nothing is
     downloaded when the registry read fails, and any existing FilteredVersions.xml is left
     untouched.
 
@@ -38,7 +40,7 @@
 
 .NOTES
     Windows only. Needs Office Click-to-Run installed, internet access over HTTPS to
-    functions.office365versions.com (a third-party site) with a 30 second timeout on the request,
+    clients.config.office.net (Microsoft) with a 30 second timeout on the request,
     and write access to the current directory. Reads HKLM without administrator rights, from a
     32-bit or a 64-bit process (the 64-bit registry view). Runs on Windows PowerShell 5.1 and
     PowerShell 7.
@@ -46,16 +48,27 @@
     Written as a platform package that an existing deployment package runs by this file name. It
     changes state (it writes FilteredVersions.xml), so it declares SupportsShouldProcess (R-23).
     R-22: a rerun replaces the file and gives the same result for the same installed build and the
-    same online list. R-24: it writes no log; its only output is the file it is documented to
+    same feed contents. R-24: it writes no log; its only output is the file it is documented to
     write in the current directory.
 
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/Office/GetOfficeVersion-Package.ps1, Modules/OfficeC2R/Public/Get-OfficeC2RVersion.ps1, Modules/OfficeC2R/Private/OfficeC2RRegistry.ps1.
     Inlined Get-OfficeC2RVersion (with its nested ConvertTo-OfficeC2RDate) and
     Get-OfficeC2RConfigurationValue with the OfficeC2R module import removed. This copy is frozen
     at the pinned SHA and does not track later fixes made in powershell-utilities.
-    Declared differences from the pinned source: the inlined function bodies are unchanged, only
-    their help is shortened, except that the Invoke-WebRequest call now passes -TimeoutSec 30 so a
-    stalled connection ends the run (the source had no time limit). Import-OfficeC2RModule, its
+    Declared differences from the pinned source: the inlined Get-OfficeC2RConfigurationValue body is
+    unchanged and only its help is shortened. In Get-OfficeC2RVersion the registry read and its
+    three error paths are unchanged, and the Invoke-WebRequest call passes -TimeoutSec 30 so a
+    stalled connection ends the run (the source had no time limit). The feed itself changed
+    (#174): the source read a third-party version list site whose host no longer resolves, and this
+    copy reads Microsoft's Office Click-to-Run release feed instead, so the lookup, the output
+    mapping and ConvertTo-OfficeC2RDate are rewritten for it (see the function help). The feed is
+    a JSON array of channel groups, each with an officeVersions list; an entry matches when its
+    legacyVersion equals the installed full build; the output keeps the five properties and their
+    meaning, with the dates now the UTC calendar date. The feed lists a rolling window of recent
+    builds, so an older build gives a valid empty result. A channelId with no known label gets the
+    group's own channel code as its label. A response that is not valid JSON, has no groups, has a
+    group without channelId or officeVersions, has an entry without legacyVersion, or has a
+    matching entry with an unreadable buildVersion or date fails the run. Import-OfficeC2RModule, its
     call and the instructions to bundle the module folder or install the module are gone. The
     script declares [CmdletBinding(SupportsShouldProcess)] and the lookup and the write run only
     after ShouldProcess, so -WhatIf reads nothing and downloads nothing. The write goes to a
@@ -67,17 +80,11 @@
     source threw (a -File run then also exited 1). Export-Clixml takes -LiteralPath, where the
     source used -Path, so a current directory whose name contains [ or ] is not read as a wildcard
     pattern. The script body is one call plus the exit, with the logic in Invoke-OfficeVersionExport. The script
-    sets strict mode 3.0, which the module did not set: a list whose data is missing or null, or an
-    entry missing a property the lookup reads (fullBuild, endOfSupportDate and so on), now fails
-    the run (exit 1, one error, no file) where the source wrote fewer records or none. A directory
+    sets strict mode 3.0, which the module did not set. A directory
     named FilteredVersions.xml, or -Confirm on a host that cannot
     prompt, also writes one error and exits 1 before the lookup. [CmdletBinding()] also makes the script reject unexpected arguments (exit
     1), where the source ignored them; the Tanium package passes none. No TLS setting is changed:
     the request uses the protocols the host enables by default.
-
-    Known issue: on 2026-12-01 the feed host functions.office365versions.com no longer resolved
-    in DNS, so the lookup fails and the package exits 1 without writing the file. The source has
-    the same dependency. Replacing the feed is tracked in tanium-powershell #174.
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -143,56 +150,105 @@ function Get-OfficeC2RConfigurationValue {
 function Get-OfficeC2RVersion {
     <#
     .SYNOPSIS
-        Looks up the installed Office Click-to-Run build in an online version list.
+        Looks up the installed Office Click-to-Run build in Microsoft's Office release feed.
 
     .DESCRIPTION
         Reads VersionToReport from HKLM\SOFTWARE\Microsoft\Office\ClickToRun\Configuration
-        (64-bit registry view), downloads the full Office version list as JSON from
-        https://functions.office365versions.com/api/getjson?name=all, and outputs one object
-        per list entry whose fullBuild equals the installed version, with the properties
-        Version, Channel, Build ([version]), ReleaseDate and EndOfSupportDate. The two dates
-        are [datetime] when the list holds a date in either the 'yyyy MMM dd' form or a
-        standard form (such as ISO 8601), whichever PowerShell edition runs it; any other
-        text (such as an empty or "N/A" end of support) is output unchanged. Outputs nothing
-        when no entry matches.
+        (64-bit registry view), downloads Microsoft's Office Click-to-Run release feed from
+        https://clients.config.office.net/releases/v1.0/OfficeReleases, and outputs one object
+        per feed entry whose legacyVersion equals the installed version (the full build, such as
+        16.0.17928.20114), in feed order. A build that is in two channel groups gives two
+        objects. The objects have the properties:
+
+        Version           [string]   the release version (releaseVersion), such as 2408.
+        Channel           [string]   the display label for the group's channelId (see below).
+        Build             [version]  the build number (buildVersion), such as 17928.20114.
+        ReleaseDate       [datetime] the UTC calendar date of availabilityDate, at midnight.
+        EndOfSupportDate  [datetime] the UTC calendar date of endOfSupportDate, at midnight, or
+                          '' (an empty string) when the feed has no end of support date (a
+                          missing, null or empty value, or the year-one placeholder date).
+
+        The feed is a JSON array of channel groups. Each group has channelId, channel,
+        alternateNames, latestVersion and officeVersions, and each officeVersions entry has
+        legacyVersion, releaseVersion, buildVersion, availabilityDate, endOfSupportDate and
+        cdnBaseUrl. A date with a UTC offset is converted to UTC before its calendar date is
+        taken; a date with no offset is read as UTC. Both PowerShell editions give the same
+        result.
+
+        Channel labels: Current is Current Channel, CurrentPreview is Current Channel
+        (Preview), MonthlyEnterprise is Monthly Enterprise Channel, SemiAnnual is Semi-Annual
+        Enterprise Channel, SemiAnnualPreview is Semi-Annual Enterprise Channel (Preview),
+        BetaChannel is Beta Channel, PerpetualVL2024 is Office LTSC 2024, PerpetualVL2021 is
+        Office LTSC 2021 and PerpetualVL2019 is Office 2019. A channelId not in this list gets
+        the group's own channel code as its label.
+
+        The feed lists a rolling window of recent builds, not every build ever released. A
+        build older than the window is valid input and gives an empty result, not an error.
 
         When the Configuration key does not exist or VersionToReport is not set, it writes
         a non-terminating error and downloads nothing. When the registry read itself fails
         (such as access denied), it writes that error, not a "not installed" one, and
-        downloads nothing. A failed download is a terminating
-        error. Read-only on this computer.
+        downloads nothing. A failed download, a response that is not valid JSON, a feed with no
+        groups, a group without channelId or officeVersions, an entry without legacyVersion, or
+        a matching entry whose buildVersion or dates cannot be read is a terminating error.
+        Read-only on this computer.
 
     .EXAMPLE
         Get-OfficeC2RVersion
 
-        Outputs the version list entries for the installed build, one per channel.
+        Outputs the feed entries for the installed build, one per channel group that lists it.
 
     .NOTES
-        Requires internet access to functions.office365versions.com (a third-party site)
-        and Office Click-to-Run installed. Windows only. Reads HKLM without administrator
-        rights.
+        Requires internet access to clients.config.office.net (Microsoft) and Office
+        Click-to-Run installed. Windows only. Reads HKLM without administrator rights.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param()
 
+    function Get-OfficeC2RFeedValue {
+        # Strict mode throws on a missing property; this returns $null instead.
+        param($Object, [string]$Name)
+        $property = $Object.PSObject.Properties[$Name]
+        if ($null -eq $property) {
+            return $null
+        }
+        $property.Value
+    }
+
     function ConvertTo-OfficeC2RDate {
-        # ConvertFrom-Json on PowerShell 7 already turns ISO 8601 strings into [datetime];
-        # Windows PowerShell 5.1 leaves them as strings. Normalize both to [datetime].
-        param($Value)
-        if ($null -eq $Value -or $Value -is [datetime]) {
-            return $Value
+        # The UTC calendar date of a feed date. ConvertFrom-Json on PowerShell 7 already turns
+        # ISO 8601 strings into [datetime] (Local when the text has an offset); Windows
+        # PowerShell 5.1 leaves them as strings. Both give the same date here. Returns '' for
+        # null, empty or the year-one placeholder; throws for text that is not a date.
+        param($Value, [string]$Name)
+        $utc = [datetime]::MinValue
+        if ($null -eq $Value) {
+            return ''
         }
-        $text = [string]$Value
-        $invariant = [System.Globalization.CultureInfo]::InvariantCulture
-        $parsed = [datetime]::MinValue
-        if ([datetime]::TryParseExact($text, 'yyyy MMM dd', $invariant, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) {
-            return $parsed
+        elseif ($Value -is [datetimeoffset]) {
+            $utc = $Value.UtcDateTime
         }
-        if ([datetime]::TryParse($text, $invariant, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
-            return $parsed
+        elseif ($Value -is [datetime]) {
+            $utc = $Value
+            if ($utc.Kind -ne [System.DateTimeKind]::Unspecified) {
+                $utc = $utc.ToUniversalTime()
+            }
         }
-        $text
+        else {
+            $text = ([string]$Value).Trim()
+            if ($text.Length -eq 0) {
+                return ''
+            }
+            $styles = [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal
+            if (-not [datetime]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$utc)) {
+                throw "The Office release feed has $Name '$text', which is not a date."
+            }
+        }
+        if ($utc.Year -eq 1) {
+            return ''
+        }
+        [datetime]::SpecifyKind($utc.Date, [System.DateTimeKind]::Utc)
     }
 
     try {
@@ -212,17 +268,73 @@ function Get-OfficeC2RVersion {
         return
     }
 
-    $response = Invoke-WebRequest -Uri 'https://functions.office365versions.com/api/getjson?name=all' -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
-    foreach ($entry in @(($response.Content | ConvertFrom-Json).data)) {
-        if (([string]$entry.fullBuild -as [version]) -ne $installed) {
-            continue
+    $channelLabels = @{
+        Current           = 'Current Channel'
+        CurrentPreview    = 'Current Channel (Preview)'
+        MonthlyEnterprise = 'Monthly Enterprise Channel'
+        SemiAnnual        = 'Semi-Annual Enterprise Channel'
+        SemiAnnualPreview = 'Semi-Annual Enterprise Channel (Preview)'
+        BetaChannel       = 'Beta Channel'
+        PerpetualVL2024   = 'Office LTSC 2024'
+        PerpetualVL2021   = 'Office LTSC 2021'
+        PerpetualVL2019   = 'Office 2019'
+    }
+
+    $response = Invoke-WebRequest -Uri 'https://clients.config.office.net/releases/v1.0/OfficeReleases' -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    try {
+        # Assign first, then wrap: Windows PowerShell 5.1's ConvertFrom-Json writes a top-level
+        # JSON array as one object, so @() around the pipeline would give a single element that is
+        # the array itself. @($parsed) enumerates it on both editions, and keeps one group a list.
+        $parsed = $response.Content | ConvertFrom-Json -ErrorAction Stop
+        $groups = @($parsed)
+    }
+    catch {
+        throw "The Office release feed is not valid JSON: $($_.Exception.Message)"
+    }
+    if ($groups.Count -eq 0) {
+        throw 'The Office release feed has no channel groups.'
+    }
+    foreach ($group in $groups) {
+        if ($null -eq $group -or [string]::IsNullOrEmpty([string](Get-OfficeC2RFeedValue -Object $group -Name 'channelId'))) {
+            throw 'The Office release feed has a channel group without a channelId.'
         }
-        [pscustomobject]@{
-            Version          = $entry.version
-            Channel          = $entry.channel
-            Build            = [string]$entry.build -as [version]
-            ReleaseDate      = ConvertTo-OfficeC2RDate -Value $entry.releaseDate
-            EndOfSupportDate = ConvertTo-OfficeC2RDate -Value $entry.endOfSupportDate
+        if ($null -eq (Get-OfficeC2RFeedValue -Object $group -Name 'officeVersions')) {
+            throw "The Office release feed has the channel group '$($group.channelId)' without officeVersions."
+        }
+        foreach ($entry in @($group.officeVersions)) {
+            if ($null -eq $entry -or [string]::IsNullOrEmpty([string](Get-OfficeC2RFeedValue -Object $entry -Name 'legacyVersion'))) {
+                throw "The Office release feed has an entry without legacyVersion in the channel group '$($group.channelId)'."
+            }
+        }
+    }
+
+    foreach ($group in $groups) {
+        $channel = $channelLabels[[string]$group.channelId]
+        if ($null -eq $channel) {
+            $channel = [string](Get-OfficeC2RFeedValue -Object $group -Name 'channel')
+            if ([string]::IsNullOrEmpty($channel)) {
+                $channel = [string]$group.channelId
+            }
+        }
+        foreach ($entry in @($group.officeVersions)) {
+            if (([string]$entry.legacyVersion -as [version]) -ne $installed) {
+                continue
+            }
+            $build = [string](Get-OfficeC2RFeedValue -Object $entry -Name 'buildVersion') -as [version]
+            if ($null -eq $build) {
+                throw "The Office release feed has buildVersion '$(Get-OfficeC2RFeedValue -Object $entry -Name 'buildVersion')' for build $($entry.legacyVersion), which is not a version."
+            }
+            $released = ConvertTo-OfficeC2RDate -Value (Get-OfficeC2RFeedValue -Object $entry -Name 'availabilityDate') -Name "availabilityDate for build $($entry.legacyVersion)"
+            if ($released -isnot [datetime]) {
+                throw "The Office release feed has no availabilityDate for build $($entry.legacyVersion)."
+            }
+            [pscustomobject]@{
+                Version          = [string](Get-OfficeC2RFeedValue -Object $entry -Name 'releaseVersion')
+                Channel          = $channel
+                Build            = $build
+                ReleaseDate      = $released
+                EndOfSupportDate = ConvertTo-OfficeC2RDate -Value (Get-OfficeC2RFeedValue -Object $entry -Name 'endOfSupportDate') -Name "endOfSupportDate for build $($entry.legacyVersion)"
+            }
         }
     }
 }
