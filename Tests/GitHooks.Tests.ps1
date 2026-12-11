@@ -4,7 +4,22 @@
 # repository and the user's own global hooks never run. The hooks are run by a child pwsh.
 
 BeforeDiscovery {
-    $script:HasPython = [bool](Get-Command -Name python3, python, py -CommandType Application -ErrorAction SilentlyContinue)
+    # A command found on PATH is not a working interpreter: the Windows Store python3.exe alias is
+    # a stub that exits 9009 (issue #180). Decide by running each candidate, in the hook's order.
+    $script:HasPython = $false
+    foreach ($cand in @(@{ Name = 'python3'; Args = @() }, @{ Name = 'python'; Args = @() }, @{ Name = 'py'; Args = @('-3') })) {
+        # A missing candidate is simply skipped; the next one is tried.
+        if (-not (Get-Command -Name $cand.Name -CommandType Application -ErrorAction SilentlyContinue)) { continue }
+        $savedPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $null = & $cand.Name @($cand.Args) -c 'import sys' 2>&1
+            if ($LASTEXITCODE -eq 0) { $script:HasPython = $true }
+        }
+        catch { $null = $_ }
+        finally { $ErrorActionPreference = $savedPref }
+        if ($script:HasPython) { break }
+    }
 }
 
 BeforeAll {
@@ -57,6 +72,35 @@ BeforeAll {
             $ErrorActionPreference = $saved
         }
         [pscustomobject]@{ Code = $code; Text = (ConvertTo-CleanText $out) }
+    }
+
+    function script:Set-Executable {
+        # File.SetUnixFileMode arrived in .NET 7; PowerShell 7.2 runs on .NET 6 and needs chmod,
+        # as Tools/Install-GitHooks.ps1 does for the hook shims.
+        param ([string]$Path)
+        $unixModeType = 'System.IO.UnixFileMode' -as [type]
+        if ($unixModeType) {
+            $mode = [System.Enum]::Parse($unixModeType, 'UserRead, UserWrite, UserExecute')
+            [System.IO.File]::SetUnixFileMode($Path, $mode)
+        }
+        else {
+            & chmod '755' $Path
+            if ($LASTEXITCODE -ne 0) { throw "chmod 755 failed on $Path" }
+        }
+    }
+
+    function script:New-FakeInterpreter {
+        # Writes a stand-in interpreter that exits without running anything. On Windows it is a
+        # .cmd, because Get-Command treats it as an application; elsewhere an executable script.
+        param ([string]$Name, [int]$ExitCode)
+        if ($env:OS -eq 'Windows_NT') {
+            [System.IO.File]::WriteAllText((Join-Path $script:FakeBin "$Name.cmd"), "@echo off`r`nexit /b $ExitCode`r`n")
+        }
+        else {
+            $fake = Join-Path $script:FakeBin $Name
+            [System.IO.File]::WriteAllText($fake, "#!/bin/sh`nexit $ExitCode`n")
+            Set-Executable -Path $fake
+        }
     }
 
     function script:Invoke-Git {
@@ -223,7 +267,7 @@ Describe 'Install-GitHooks.ps1' {
             $stub = Join-Path $globalHooks 'pre-commit'
             [System.IO.File]::WriteAllText($stub, "#!/bin/sh`nh=`"`$(git rev-parse --git-common-dir)/hooks/pre-commit`"`n[ -x `"`$h`" ] && exec `"`$h`" `"`$@`"`nexit 0`n")
             if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
-                [System.IO.File]::SetUnixFileMode($stub, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+                Set-Executable -Path $stub
             }
             $hooksPathValue = $globalHooks -replace '\\', '/'
             Set-Content -LiteralPath $script:GlobalConfig -Value "[core]`n`thooksPath = $hooksPathValue" -Encoding ascii
@@ -361,6 +405,7 @@ Describe 'pre-commit hook' {
     }
 }
 
+# Skipped when no candidate interpreter (python3, python, py -3) runs `import sys` successfully.
 Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
     BeforeEach {
         $script:Repo = New-HookRepo
@@ -411,5 +456,50 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         else {
             Set-ItResult -Skipped -Because 'a gate-runner command is on PATH of this machine, so the fallback is not reachable'
         }
+    }
+}
+
+Describe 'pre-push hook with a non-working Python interpreter' {
+    # Deterministic stand-in for the Windows Store app-execution alias (issue #180): fake
+    # commands first on PATH that exit 9009 without running anything.
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        $script:PushHook = Join-Path $script:Repo 'Tools/Hooks/pre-push.ps1'
+        $script:SavedRunner = $env:TANIUM_GATE_RUNNER
+        $script:SavedPath = $env:PATH
+        $script:FakeBin = Join-Path $TestDrive ('fakebin-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $script:FakeBin)
+        $script:Runner = Join-Path $TestDrive 'runner0.py'
+        Set-Content -LiteralPath $script:Runner -Value 'import sys; sys.exit(0)' -Encoding ascii
+        $env:TANIUM_GATE_RUNNER = $script:Runner
+    }
+    AfterEach {
+        $env:PATH = $script:SavedPath
+        if ($null -eq $script:SavedRunner) { Remove-Item -Path Env:TANIUM_GATE_RUNNER }
+        else { $env:TANIUM_GATE_RUNNER = $script:SavedRunner }
+    }
+
+    It 'reports the missing-interpreter error and exits 1, not the stub exit code' {
+        foreach ($name in 'python3', 'python', 'py') { New-FakeInterpreter -Name $name -ExitCode 9009 }
+        $env:PATH = $script:FakeBin + [System.IO.Path]::PathSeparator + $env:PATH
+
+        Push-Location -LiteralPath $script:Repo
+        try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n" }
+        finally { Pop-Location }
+        $r.Code | Should -Be 1
+        $r.Text | Should -Match 'No Python interpreter \(python3, python or py\) on PATH'
+        $r.Text | Should -Match 'git push --no-verify'
+    }
+
+    It 'falls through a broken python3 to a working python and exits 0' {
+        New-FakeInterpreter -Name 'python3' -ExitCode 9009
+        New-FakeInterpreter -Name 'python' -ExitCode 0
+        $env:PATH = $script:FakeBin + [System.IO.Path]::PathSeparator + $env:PATH
+
+        Push-Location -LiteralPath $script:Repo
+        try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n" }
+        finally { Pop-Location }
+        $r.Code | Should -Be 0
+        $r.Text | Should -Not -Match 'No Python interpreter'
     }
 }
