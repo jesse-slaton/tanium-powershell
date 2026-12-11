@@ -239,26 +239,28 @@ function Test-PositiveShouldProcess {
             $node.Member.Value -eq 'ShouldProcess'
         }, $true)
     foreach ($call in $calls) {
-        $negated = $false
+        $negations = 0
         $parent = $call.Parent
         while ($parent -and $parent -ne $Condition) {
             if ($parent -is [System.Management.Automation.Language.UnaryExpressionAst]) {
                 $kind = $parent.TokenKind.ToString()
-                if ($kind -eq 'Not' -or $kind -eq 'Exclaim') { $negated = $true; break }
-            }
-            if ($parent -is [System.Management.Automation.Language.BinaryExpressionAst]) {
-                # A comparison can invert the result too: -eq $false, -ne $true.
+                if ($kind -eq 'Not' -or $kind -eq 'Exclaim') { $negations++ }
+            } elseif ($parent -is [System.Management.Automation.Language.BinaryExpressionAst]) {
+                # A comparison can invert the result too: -eq $false, -ne $true. The operand that
+                # contains the call may be parenthesized, so use extent containment, not equality.
                 $operator = $parent.Operator.ToString()
-                $sibling = if ($parent.Left -eq $call) { $parent.Right } else { $parent.Left }
+                $leftContains = $parent.Left.Extent.StartOffset -le $call.Extent.StartOffset -and
+                    $parent.Left.Extent.EndOffset -ge $call.Extent.EndOffset
+                $sibling = if ($leftContains) { $parent.Right } else { $parent.Left }
                 $siblingText = $sibling.Extent.Text
-                if ($operator -in 'Ieq', 'Ceq' -and $siblingText -match '(?i)^\$false$') { $negated = $true; break }
-                if ($operator -in 'Ine', 'Cne' -and $siblingText -match '(?i)^\$true$') { $negated = $true; break }
+                if ($operator -in 'Ieq', 'Ceq' -and $siblingText -match '(?i)^\$false$') { $negations++ }
+                elseif ($operator -in 'Ine', 'Cne' -and $siblingText -match '(?i)^\$true$') { $negations++ }
             }
             $parent = $parent.Parent
         }
-        # A condition that inverts any call is not a reliable gate, even if another call is
-        # positive: short-circuiting can reach the write when the inverted call says no.
-        if ($negated) { return $false }
+        # An odd number of inversions is not a reliable gate, even if another call is positive:
+        # short-circuiting can reach the write when the inverted call says no.
+        if ($negations % 2 -ne 0) { return $false }
     }
     return @($calls).Count -gt 0
 }
@@ -638,10 +640,17 @@ function Get-PatternFinding {
         $inTry = $false
         $parent = $node.Parent
         while ($parent) {
-            if ($parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -or
-                $parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            if ($parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
                 # The call is deferred: the enclosing try protects the definition, not the run.
                 break
+            }
+            if ($parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
+                # '& { ... }' and '. { ... }' run now, inside the try; any other script block is
+                # deferred to a later invocation the try does not cover.
+                $invoker = $parent.Parent
+                $immediate = $invoker -is [System.Management.Automation.Language.CommandAst] -and
+                    $invoker.InvocationOperator.ToString() -ne 'Unknown'
+                if (-not $immediate) { break }
             }
             if ($parent -is [System.Management.Automation.Language.TryStatementAst]) {
                 # Only the try body is protected; a throw in catch or finally is not caught there.
@@ -1028,7 +1037,8 @@ function Get-GitBlobText {
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'git'
-    $psi.Arguments = '-C "' + ($RepoRoot -replace '(\\+)$', '$1$1') + '" show "' + $Ref + ':' + $RelativePath + '"'
+    $psi.WorkingDirectory = $RepoRoot
+    $psi.Arguments = 'show "' + $Ref + ':' + $RelativePath + '"'
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -1262,7 +1272,10 @@ try {
             $increase += @(Get-BaselineIncrease -Baseline $baseline -Base $baseBaseline)
         }
 
-        $paths = @($result.Findings | ForEach-Object { $_.Path } | Sort-Object -Unique)
+        # Sort-Object -Unique is case-insensitive and would merge A.ps1 with a.ps1 on Linux.
+        $pathSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($item in $result.Findings) { $null = $pathSet.Add($item.Path) }
+        $paths = @($pathSet)
         $baseCounts = Get-BaseFindingCount -RepoRoot $top -Ref $baseRef -Settings $settings -Path $paths
         $increase += @(Get-FindingIncrease -Current $result.Findings -Base $baseCounts)
     }

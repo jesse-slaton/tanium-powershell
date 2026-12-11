@@ -520,9 +520,9 @@ Per-repository scope and severity overrides live in `.pattern-gate.toml`: the en
 folders, skipped paths, and a `[severity]` table. Findings that predate the gate are recorded in
 `.pattern-baseline.psd1`, one count per file and rule. A new error-level occurrence fails (a new
 warning is reported but does not fail by itself); an entry that records more than the tree has
-fails; and an entry added or raised over the base, or a finding that replaces a baselined one at the
-same count, also fails because the gate compares both the baseline and the findings with the base
-ref. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
+fails; and an entry added or raised over the base, or an error-level finding that replaces a
+baselined one at the same count, also fails because the gate compares both the baseline and the
+findings with the base ref. A warning replacement is reported but does not fail. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
 off.
 
 Checked by #176.
