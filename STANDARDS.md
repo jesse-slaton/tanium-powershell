@@ -507,7 +507,7 @@ finding or a stale baseline entry, and 0 otherwise.
 | `web-timeout` | error | `Invoke-WebRequest` or `Invoke-RestMethod` without `-TimeoutSec` |
 | `shouldprocess-try` | error | `$PSCmdlet.ShouldProcess` outside a `try` |
 | `silentlycontinue-comment` | error | `-ErrorAction SilentlyContinue`/`Ignore`, or a preference set to them, with no comment on the line or the line above |
-| `ps51-syntax` | error | ternary, `??`/`??=`, `&&`/`||`, `?.`/`?[]`, and on 5.1 any parse error |
+| `ps51-syntax` | error | ternary, `??`/`??=`, `&&`/`\|\|`, `?.`/`?[]`, and on 5.1 any parse error |
 | `fixed-temp-name` | warning | a string constant ending in `.tmp` |
 | `nested-confirm` | warning | a file write in a `SupportsShouldProcess` function outside the gate, without `-WhatIf:$false -Confirm:$false` |
 | `test-child-stderr` | warning | in `Tests/`, `2>&1` in a block without `$ErrorActionPreference = 'Continue'` |

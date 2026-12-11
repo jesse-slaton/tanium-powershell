@@ -65,6 +65,10 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'Continue after the command'; Rule = 'test-child-stderr'; Text = "git status 2>&1`n`$ErrorActionPreference = 'Continue'"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'ShouldProcess in a catch block'; Rule = 'shouldprocess-try'; Text = "try { 'x' } catch { `$PSCmdlet.ShouldProcess('probe') }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a write in the else branch'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x')) { 'ok' } else { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'an abbreviated -Path'; Rule = 'literal-path'; Text = "Get-Content -Pa `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'SilentlyContinue before 2>&1'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'SilentlyContinue'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'Continue in a nested function'; Rule = 'test-child-stderr'; Text = "function Inner { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'Continue in an unexecuted branch'; Rule = 'test-child-stderr'; Text = "if (`$false) { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
     ) {
         Get-PatternFixtureFinding -Text $Text -Path $Path -IsEndpoint $IsEndpoint -IsTest $IsTest |
             ForEach-Object { $_.Rule } | Should -Contain $Rule
@@ -155,6 +159,23 @@ fixed-temp-name = "error"
         Test-PathMatch -Path 'Tests/Fixtures/a.ps1' -Glob @('Tests/**') | Should -BeTrue
         Test-PathMatch -Path 'Packages/a/b.ps1' -Glob @('Packages/*.ps1') | Should -BeFalse
         Test-PathMatch -Path 'Packages/a.ps1' -Glob @('Packages/*.ps1') | Should -BeTrue
+    }
+
+    It 'treats a folder glob ending in / as everything below it' {
+        Test-PathMatch -Path 'Packages/General/a.ps1' -Glob @('Packages/') | Should -BeTrue
+        Test-PathMatch -Path 'Tests/Unit/a.Tests.ps1' -Glob @('Tests/') | Should -BeTrue
+        Test-PathMatch -Path 'Admin/a.ps1' -Glob @('Packages/') | Should -BeFalse
+    }
+
+    It 'does not report a stale entry for a rule turned off' {
+        $repository = New-PatternRepository -Files @{ 'Packages/Probe.ps1' = "Test-Path -Path `$probe`n" }
+        $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{ 'literal-path' = 'off' } }
+        $baseline = @{ 'Packages/Probe.ps1' = @{ 'literal-path' = 1 } }
+
+        $result = Invoke-PatternCheck -RepoRoot $repository -Settings $settings -Baseline $baseline
+
+        $result.Stale.Count | Should -Be 0
+        $result.Findings.Count | Should -Be 0
     }
 
     It 'honors skip and severity when run against a repository' {

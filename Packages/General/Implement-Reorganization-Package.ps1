@@ -599,7 +599,9 @@ function Move-ExternalRepositories {
 
         if ($PSCmdlet.ShouldProcess($repo.OriginalPath, "Move to $($repo.NewPath)")) {
             try {
-                Move-Item -Path $repo.OriginalPath -Destination $repo.NewPath -Force
+                # The target was confirmed absent above, so no -Force is needed; -Force on
+                # Move-Item is not a transactional replacement on Windows PowerShell.
+                Move-Item -LiteralPath $repo.OriginalPath -Destination $repo.NewPath
                 Write-Log "Moved external repo: $($repo.Name)" -Level Success
                 $script:Stats.ExternalReposMoved++
 

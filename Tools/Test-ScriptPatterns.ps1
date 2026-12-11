@@ -137,11 +137,18 @@ function Get-CommandMetadata {
 
     if (-not $script:CommandMetadata.ContainsKey($Name)) {
         $metadata = $null
+        # Get-Command imports an unimported module to answer, which runs its initializer. The gate
+        # reads code, it must not execute anything, so auto-loading is off for the lookup.
+        $previous = 'All'
+        if (Test-Path -LiteralPath 'variable:PSModuleAutoLoadingPreference') { $previous = $PSModuleAutoLoadingPreference }
+        $PSModuleAutoLoadingPreference = 'None'
         try {
             $metadata = @(Get-Command -Name $Name -ErrorAction Stop)[0]
         } catch {
             # An unknown command has no metadata; callers fall back to the syntax tree.
             $metadata = $null
+        } finally {
+            $PSModuleAutoLoadingPreference = $previous
         }
         $script:CommandMetadata[$Name] = $metadata
     }
@@ -157,6 +164,33 @@ function Test-NullConditional {
 
     $property = $Node.PSObject.Properties['NullConditional']
     return ($null -ne $property -and $property.Value)
+}
+
+function Test-SameExecutionPath {
+    <#
+    .SYNOPSIS
+        True when an assignment sits in a statement block that also encloses the command.
+    .DESCRIPTION
+        A nested function or script block has its own scope, and a sibling branch of an if or
+        switch may never run, so neither can set the preference for the command.
+    #>
+    param($Assignment, $Command)
+
+    # A script's top-level statements live in a NamedBlockAst, which is not a StatementBlockAst.
+    $block = $Assignment.Parent
+    while ($block -and
+        $block -isnot [System.Management.Automation.Language.StatementBlockAst] -and
+        $block -isnot [System.Management.Automation.Language.NamedBlockAst]) {
+        $block = $block.Parent
+    }
+    if (-not $block) { return $false }
+
+    $parent = $Command.Parent
+    while ($parent) {
+        if ($parent -eq $block) { return $true }
+        $parent = $parent.Parent
+    }
+    return $false
 }
 
 function Get-IfCondition {
@@ -222,6 +256,25 @@ function Get-CommandDetail {
         } else {
             $detail.Positional.Add($element)
         }
+    }
+
+    # A parameter may be abbreviated (-Pa for -Path). Resolve it to the full name when the
+    # metadata makes it unambiguous, so the rules see the parameter they mean.
+    if ($metadata -and $metadata.Parameters -and $detail.Parameters.Count -gt 0) {
+        $resolved = @{}
+        foreach ($key in @($detail.Parameters.Keys)) {
+            $full = $null
+            $ambiguous = $false
+            foreach ($candidate in $metadata.Parameters.Keys) {
+                if ($candidate -like "$key*") {
+                    if ($full) { $ambiguous = $true; break }
+                    $full = $candidate
+                }
+            }
+            if ($full -and -not $ambiguous) { $resolved[$full] = $detail.Parameters[$key] }
+            else { $resolved[$key] = $detail.Parameters[$key] }
+        }
+        $detail.Parameters = $resolved
     }
     return $detail
 }
@@ -405,11 +458,13 @@ function Get-PatternFinding {
                     # Only an assignment before the command counts: one after it has not run yet.
                     $assignments = $scriptBlock.FindAll({
                             param($inner)
-                            $inner -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                            $inner.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                            $inner.Left.VariablePath.UserPath -eq 'ErrorActionPreference' -and
-                            $inner.Right.Extent.Text -match 'Continue' -and
-                            $inner.Extent.StartOffset -lt $node.Extent.StartOffset
+                            if ($inner -isnot [System.Management.Automation.Language.AssignmentStatementAst]) { return $false }
+                            if ($inner.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $false }
+                            if ($inner.Left.VariablePath.UserPath -ne 'ErrorActionPreference') { return $false }
+                            # SilentlyContinue holds "Continue" but is not Continue.
+                            if ($inner.Right.Extent.Text -notmatch '(?i)^[''"]?Continue[''"]?$') { return $false }
+                            if ($inner.Extent.StartOffset -ge $node.Extent.StartOffset) { return $false }
+                            return (Test-SameExecutionPath -Assignment $inner -Command $node)
                         }, $true)
                     $hasContinue = @($assignments).Count -gt 0
                 }
@@ -654,6 +709,8 @@ function ConvertTo-GlobRegex {
     param([string]$Glob)
 
     $normal = ($Glob -replace '\\', '/').TrimStart('/')
+    # A folder written as "Packages/" means everything below it, not the folder entry itself.
+    if ($normal.EndsWith('/')) { $normal += '**' }
     $builder = New-Object System.Text.StringBuilder
     [void]$builder.Append('\A')
     for ($index = 0; $index -lt $normal.Length; $index++) {
@@ -789,6 +846,9 @@ function Invoke-PatternCheck {
     $stale = New-Object 'System.Collections.Generic.List[object]'
     foreach ($file in $Baseline.Keys) {
         foreach ($rule in $Baseline[$file].Keys) {
+            $level = $script:DefaultSeverity[$rule]
+            if ($Settings.Severity.ContainsKey($rule)) { $level = $Settings.Severity[$rule] }
+            if ($level -eq 'off') { continue }
             $key = '{0}|{1}' -f $file, $rule
             $found = if ($actual.ContainsKey($key)) { $actual[$key] } else { 0 }
             if ($found -lt [int]$Baseline[$file][$rule]) {
