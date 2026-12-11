@@ -199,6 +199,36 @@ fixed-temp-name = "error"
         Resolve-ConfigPath -ConfigFile '' -Root '/repo' | Should -Be (Join-Path -Path '/repo' -ChildPath '.pattern-gate.toml')
     }
 
+    It 'reads a relative settings file from the PowerShell location, not the process directory' {
+        $repository = New-PatternRepository -Files @{ 'Packages/Probe.ps1' = "Test-Path -Path `$probe`n" }
+        $settings = Join-Path -Path $TestDrive -ChildPath 'settings'
+        $process = Join-Path -Path $TestDrive -ChildPath 'process'
+        $null = New-Item -ItemType Directory -Path $settings
+        $null = New-Item -ItemType Directory -Path $process
+        [System.IO.File]::WriteAllText((Join-Path -Path $settings -ChildPath 'gate.toml'), "[severity]`nliteral-path = `"off`"`n")
+
+        $wrapper = Join-Path -Path $TestDrive -ChildPath 'run-pattern-gate.ps1'
+        $body = "[Environment]::CurrentDirectory = '$process'`n" +
+        "Set-Location -LiteralPath '$settings'`n" +
+        "& '$script:Checker' -Root '$repository' -ConfigFile 'gate.toml'`n" +
+        "exit `$LASTEXITCODE`n"
+        [System.IO.File]::WriteAllText($wrapper, $body)
+
+        $shell = (Get-Process -Id $PID).Path
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $null = & $shell -NoProfile -NonInteractive -File $wrapper 2>&1
+            $code = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+
+        # The settings file exists only in the PowerShell location; reading the process
+        # directory would fall back to the defaults and report the finding (exit 1).
+        $code | Should -Be 0
+    }
+
     It 'resolves a filename-only settings file against the current directory' {
         $settingsDirectory = Join-Path -Path $TestDrive -ChildPath 'elsewhere'
         $null = New-Item -ItemType Directory -Path $settingsDirectory
