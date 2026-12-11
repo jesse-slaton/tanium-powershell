@@ -66,6 +66,7 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'ShouldProcess in a catch block'; Rule = 'shouldprocess-try'; Text = "try { 'x' } catch { `$PSCmdlet.ShouldProcess('probe') }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a write in the else branch'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x')) { 'ok' } else { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an abbreviated -Path'; Rule = 'literal-path'; Text = "Get-Content -Pa `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'an abbreviated switch before a positional path'; Rule = 'literal-path'; Text = "Get-Content -Ver `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'SilentlyContinue before 2>&1'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'SilentlyContinue'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'Continue in a nested function'; Rule = 'test-child-stderr'; Text = "function Inner { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'Continue in an unexecuted branch'; Rule = 'test-child-stderr'; Text = "if (`$false) { `$ErrorActionPreference = 'Continue' }`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
@@ -148,11 +149,23 @@ fixed-temp-name = "error"
     }
 
     It 'puts the baseline next to the settings file' {
-        $nested = Join-Path -Path 'repo' -ChildPath 'tools/gate.toml'
-        Get-BaselinePath -ConfigFile $nested -Root 'repo' |
-            Should -Be (Join-Path -Path (Join-Path -Path 'repo' -ChildPath 'tools') -ChildPath '.pattern-baseline.psd1')
-        Get-BaselinePath -ConfigFile 'gate.toml' -Root 'repo' |
-            Should -Be (Join-Path -Path 'repo' -ChildPath '.pattern-baseline.psd1')
+        $root = Join-Path -Path $TestDrive -ChildPath 'repo'
+        $tools = Join-Path -Path $root -ChildPath 'tools'
+        $nested = Join-Path -Path $tools -ChildPath 'gate.toml'
+        Get-BaselinePath -ConfigFile $nested -Root $root |
+            Should -Be (Join-Path -Path $tools -ChildPath '.pattern-baseline.psd1')
+    }
+
+    It 'resolves a filename-only settings file against the current directory' {
+        $settingsDirectory = Join-Path -Path $TestDrive -ChildPath 'elsewhere'
+        $null = New-Item -ItemType Directory -Path $settingsDirectory
+        Push-Location -LiteralPath $settingsDirectory
+        try {
+            Get-BaselinePath -ConfigFile 'gate.toml' -Root (Join-Path -Path $TestDrive -ChildPath 'repo') |
+                Should -Be (Join-Path -Path $settingsDirectory -ChildPath '.pattern-baseline.psd1')
+        } finally {
+            Pop-Location
+        }
     }
 
     It 'matches globs with * inside a segment and ** across segments' {

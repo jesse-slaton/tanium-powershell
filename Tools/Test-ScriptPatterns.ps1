@@ -217,6 +217,28 @@ function Get-IfBlock {
     return $null
 }
 
+function Resolve-ParameterName {
+    <#
+    .SYNOPSIS
+        Resolves an unambiguous parameter abbreviation to the full name, or returns it unchanged.
+    #>
+    param($Metadata, [string]$Name)
+
+    if (-not $Metadata -or -not $Metadata.Parameters) { return $Name }
+    if ($Metadata.Parameters.ContainsKey($Name)) { return $Name }
+
+    $full = $null
+    $ambiguous = $false
+    foreach ($candidate in $Metadata.Parameters.Keys) {
+        if ($candidate -like "$Name*") {
+            if ($full) { $ambiguous = $true; break }
+            $full = $candidate
+        }
+    }
+    if ($full -and -not $ambiguous) { return $full }
+    return $Name
+}
+
 function Get-CommandDetail {
     <#
     .SYNOPSIS
@@ -239,7 +261,7 @@ function Get-CommandDetail {
     for ($index = 1; $index -lt $elements.Count; $index++) {
         $element = $elements[$index]
         if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
-            $parameterName = $element.ParameterName
+            $parameterName = Resolve-ParameterName -Metadata $metadata -Name $element.ParameterName
             $argument = $element.Argument
             $takesValue = $true
             if ($metadata -and $metadata.Parameters -and $metadata.Parameters.ContainsKey($parameterName)) {
@@ -258,24 +280,6 @@ function Get-CommandDetail {
         }
     }
 
-    # A parameter may be abbreviated (-Pa for -Path). Resolve it to the full name when the
-    # metadata makes it unambiguous, so the rules see the parameter they mean.
-    if ($metadata -and $metadata.Parameters -and $detail.Parameters.Count -gt 0) {
-        $resolved = @{}
-        foreach ($key in @($detail.Parameters.Keys)) {
-            $full = $null
-            $ambiguous = $false
-            foreach ($candidate in $metadata.Parameters.Keys) {
-                if ($candidate -like "$key*") {
-                    if ($full) { $ambiguous = $true; break }
-                    $full = $candidate
-                }
-            }
-            if ($full -and -not $ambiguous) { $resolved[$full] = $detail.Parameters[$key] }
-            else { $resolved[$key] = $detail.Parameters[$key] }
-        }
-        $detail.Parameters = $resolved
-    }
     return $detail
 }
 
@@ -771,7 +775,11 @@ function Get-BaselinePath {
     #>
     param([string]$ConfigFile, [string]$Root)
 
-    $directory = Split-Path -Parent -Path $ConfigFile
+    $resolved = $ConfigFile
+    if (-not [System.IO.Path]::IsPathRooted($resolved)) {
+        $resolved = [System.IO.Path]::Combine((Get-Location).ProviderPath, $resolved)
+    }
+    $directory = Split-Path -Parent -Path $resolved
     if (-not $directory) { $directory = $Root }
     return (Join-Path -Path $directory -ChildPath '.pattern-baseline.psd1')
 }
