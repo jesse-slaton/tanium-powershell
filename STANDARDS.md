@@ -528,4 +528,13 @@ comparison needs a resolvable base ref: a shallow checkout without the base bran
 pass `-BaselineBase <ref>` when the gate cannot resolve one. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
 off.
 
+The gate and its tests are synced by hand from powershell-utilities, which runs PowerShell 7
+only (jesse-slaton/powershell-utilities#233 dropped its 5.1 CI leg). When syncing, keep two
+local differences, or the Windows PowerShell 5.1 Pester job fails:
+
+- `#Requires -Version 5.1` on line 1 of `Tools/Test-ScriptPatterns.ps1`; upstream declares 7.0,
+  which 5.1 refuses to load, so the whole `PatternPolicy` suite fails there.
+- The 5.1/7 split in `Tests/PatternPolicy.Tests.ps1`: on 5.1 the 7-only fixtures do not parse,
+  so the gate reports `parse-error` there and `ps51-syntax` only on PowerShell 7.
+
 Checked by #176.
