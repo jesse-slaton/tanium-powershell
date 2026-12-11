@@ -273,7 +273,7 @@
     }
     'Tests/GitHooks.Tests.ps1' = @{
         'literal-path' = 1
-        'silentlycontinue-comment' = 6
+        'silentlycontinue-comment' = 5
     }
     'Tests/IdentifierPolicy.Tests.ps1' = @{
         'silentlycontinue-comment' = 3
@@ -320,7 +320,7 @@
         'silentlycontinue-comment' = 9
     }
     'Tools/Hooks/pre-push.ps1' = @{
-        'silentlycontinue-comment' = 4
+        'silentlycontinue-comment' = 2
     }
     'Tools/Install-GitHooks.ps1' = @{
         'shouldprocess-try' = 3

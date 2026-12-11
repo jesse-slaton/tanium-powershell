@@ -4,7 +4,22 @@
 # repository and the user's own global hooks never run. The hooks are run by a child pwsh.
 
 BeforeDiscovery {
-    $script:HasPython = [bool](Get-Command -Name python3, python, py -CommandType Application -ErrorAction SilentlyContinue)
+    # A command found on PATH is not a working interpreter: the Windows Store python3.exe alias is
+    # a stub that exits 9009 (issue #180). Decide by running each candidate, in the hook's order.
+    $script:HasPython = $false
+    foreach ($cand in @(@{ Name = 'python3'; Args = @() }, @{ Name = 'python'; Args = @() }, @{ Name = 'py'; Args = @('-3') })) {
+        # A missing candidate is simply skipped; the next one is tried.
+        if (-not (Get-Command -Name $cand.Name -CommandType Application -ErrorAction SilentlyContinue)) { continue }
+        $savedPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $null = & $cand.Name @($cand.Args) -c 'import sys' 2>&1
+            if ($LASTEXITCODE -eq 0) { $script:HasPython = $true }
+        }
+        catch { $null = $_ }
+        finally { $ErrorActionPreference = $savedPref }
+        if ($script:HasPython) { break }
+    }
 }
 
 BeforeAll {
@@ -361,6 +376,7 @@ Describe 'pre-commit hook' {
     }
 }
 
+# Skipped when no candidate interpreter (python3, python, py -3) runs `import sys` successfully.
 Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
     BeforeEach {
         $script:Repo = New-HookRepo
@@ -411,5 +427,46 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         else {
             Set-ItResult -Skipped -Because 'a gate-runner command is on PATH of this machine, so the fallback is not reachable'
         }
+    }
+}
+
+Describe 'pre-push hook with a non-working Python interpreter' {
+    # Deterministic stand-in for the Windows Store app-execution alias (issue #180): fake python3,
+    # python and py commands first on PATH that exit 9009 without running anything.
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        $script:PushHook = Join-Path $script:Repo 'Tools/Hooks/pre-push.ps1'
+        $script:SavedRunner = $env:TANIUM_GATE_RUNNER
+        $script:SavedPath = $env:PATH
+        $script:FakeBin = Join-Path $TestDrive 'fakebin'
+        [void](New-Item -ItemType Directory -Path $script:FakeBin)
+        foreach ($name in 'python3', 'python', 'py') {
+            if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+                [System.IO.File]::WriteAllText((Join-Path $script:FakeBin "$name.cmd"), "@echo off`r`nexit /b 9009`r`n")
+            }
+            else {
+                $fake = Join-Path $script:FakeBin $name
+                [System.IO.File]::WriteAllText($fake, "#!/bin/sh`nexit 9`n")
+                [System.IO.File]::SetUnixFileMode($fake, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+            }
+        }
+        $script:Runner = Join-Path $TestDrive 'runner0.py'
+        Set-Content -LiteralPath $script:Runner -Value 'import sys; sys.exit(0)' -Encoding ascii
+        $env:TANIUM_GATE_RUNNER = $script:Runner
+        $env:PATH = $script:FakeBin + [System.IO.Path]::PathSeparator + $env:PATH
+    }
+    AfterEach {
+        $env:PATH = $script:SavedPath
+        if ($null -eq $script:SavedRunner) { Remove-Item -Path Env:TANIUM_GATE_RUNNER }
+        else { $env:TANIUM_GATE_RUNNER = $script:SavedRunner }
+    }
+
+    It 'reports the missing-interpreter error and exits 1, not the stub exit code' {
+        Push-Location -LiteralPath $script:Repo
+        try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook) -InputText "refs/heads/main abc refs/heads/main def`n" }
+        finally { Pop-Location }
+        $r.Code | Should -Be 1
+        $r.Text | Should -Match 'No Python interpreter \(python3, python or py\) on PATH'
+        $r.Text | Should -Match 'git push --no-verify'
     }
 }

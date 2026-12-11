@@ -42,9 +42,25 @@ try {
 
     $code = 0
     if ($runner) {
-        $py = @('python3', 'python') | Where-Object { Get-Command -Name $_ -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
+        # Pick the first interpreter that actually runs. Get-Command alone is not enough: on
+        # Windows the Microsoft Store app-execution alias is a stub that resolves as python3 or
+        # python, prints "Python was not found" and exits 9009, which would otherwise leak out as
+        # the hook exit code (issue #180). Precedence is unchanged: python3, python, py -3.
+        $py = $null
         $pyArgs = @()
-        if (-not $py -and (Get-Command -Name py -CommandType Application -ErrorAction SilentlyContinue)) { $py = 'py'; $pyArgs = @('-3') }
+        foreach ($cand in @(@{ Name = 'python3'; Args = @() }, @{ Name = 'python'; Args = @() }, @{ Name = 'py'; Args = @('-3') })) {
+            # A missing candidate is simply skipped; the loop falls through to the next one.
+            if (-not (Get-Command -Name $cand.Name -CommandType Application -ErrorAction SilentlyContinue)) { continue }
+            $savedPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $null = & $cand.Name @($cand.Args) -c 'import sys' 2>&1
+                $works = ($LASTEXITCODE -eq 0)
+            }
+            catch { $works = $false }
+            finally { $ErrorActionPreference = $savedPref }
+            if ($works) { $py = $cand.Name; $pyArgs = @($cand.Args); break }
+        }
         if ($runner -like '*.py') {
             if (-not $py) { throw 'No Python interpreter (python3, python or py) on PATH to run the gate runner.' }
             & $py @pyArgs $runner
