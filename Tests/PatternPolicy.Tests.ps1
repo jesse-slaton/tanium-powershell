@@ -242,6 +242,42 @@ fixed-temp-name = "error"
         @(Get-FindingIncrease -Current $current -Base $base).Count | Should -Be 0
     }
 
+    It 'keeps case-distinct paths apart in the base counts' {
+        $repository = New-PatternRepository -Files @{ 'A.ps1' = "Test-Path -Path `$probe`n" }
+        & git -C $repository -c user.email=test@example.invalid -c user.name=test -c commit.gpgsign=false commit --quiet -m base
+        $LASTEXITCODE | Should -Be 0
+
+        $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{} }
+        $base = Get-BaseFindingCount -RepoRoot $repository -Ref 'HEAD' -Settings $settings -Path @('A.ps1')
+
+        @($base.Keys | Where-Object { $_ -clike 'a.ps1|*' }).Count | Should -Be 0
+        @($base.Keys | Where-Object { $_ -clike 'A.ps1|*' }).Count | Should -BeGreaterThan 0
+    }
+
+    It 'keeps case-distinct paths apart in the finding increase' {
+        $base = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+        $base['A.ps1|literal-path|abc'] = 2
+        $current = @(
+            [pscustomobject]@{ Path = 'a.ps1'; Rule = 'literal-path'; Line = 1; Code = 'abc' },
+            [pscustomobject]@{ Path = 'A.ps1'; Rule = 'literal-path'; Line = 1; Code = 'abc' }
+        )
+
+        $increase = @(Get-FindingIncrease -Current $current -Base $base)
+
+        $increase.Count | Should -Be 1
+        $increase[0].Path | Should -Be 'a.ps1'
+    }
+
+    It 'keeps case-distinct paths apart in the baseline table' {
+        $path = Join-Path -Path $TestDrive -ChildPath 'baseline.psd1'
+        [System.IO.File]::WriteAllText($path, "@{ 'A.ps1' = @{ 'literal-path' = 1 } }`n", (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
+
+        $baseline = Get-PatternBaseline -Path $path
+
+        $baseline.ContainsKey('a.ps1') | Should -BeFalse
+        $baseline['A.ps1']['literal-path'] | Should -Be 1
+    }
+
     It 'gives a suppression finding a fingerprint of its comment' {
         $first = @(Get-PatternFixtureFinding -Text "# pattern-ok: literal-path:because`nTest-Path -Path `$probe" | Where-Object { $_.Rule -eq 'suppression' })
         $second = @(Get-PatternFixtureFinding -Text "# pattern-ok: literal-path:since`nTest-Path -Path `$probe" | Where-Object { $_.Rule -eq 'suppression' })

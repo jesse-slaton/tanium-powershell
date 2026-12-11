@@ -1074,7 +1074,7 @@ function Get-BaseFindingCount {
     #>
     param([string]$RepoRoot, [string]$Ref, [psobject]$Settings, [string[]]$Path)
 
-    $counts = @{}
+    $counts = New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal)
     foreach ($relative in $Path) {
         $text = Get-GitBlobText -RepoRoot $RepoRoot -Ref $Ref -RelativePath $relative
         if ($null -eq $text) { continue }
@@ -1099,7 +1099,9 @@ function Get-FindingIncrease {
     #>
     param([object[]]$Current, [hashtable]$Base)
 
-    $seen = @{}
+    # PowerShell hashtables compare keys without case, which would merge A.ps1 with a.ps1
+    # on a case-sensitive filesystem.
+    $seen = New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal)
     $increase = New-Object 'System.Collections.Generic.List[object]'
     foreach ($item in $Current) {
         $key = '{0}|{1}|{2}' -f $item.Path, $item.Rule, $item.Code
@@ -1213,6 +1215,26 @@ function Get-RepoRelativePath {
     return $normalPath
 }
 
+function ConvertTo-OrdinalBaseline {
+    <#
+    .SYNOPSIS
+        Rebuilds a file-to-rule baseline table with case-sensitive keys.
+    .DESCRIPTION
+        A PowerShell hashtable compares keys without case, so A.ps1 and a.ps1 would share one
+        entry. Both levels are rebuilt with an ordinal comparer.
+    #>
+    param($Table)
+
+    $result = New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal)
+    if ($null -eq $Table) { return $result }
+    foreach ($file in $Table.Keys) {
+        $rules = New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal)
+        foreach ($rule in $Table[$file].Keys) { $rules[$rule] = [int]$Table[$file][$rule] }
+        $result[$file] = $rules
+    }
+    return $result
+}
+
 function Get-BaselineFromRef {
     <#
     .SYNOPSIS
@@ -1226,7 +1248,7 @@ function Get-BaselineFromRef {
     $temp = [System.IO.Path]::GetTempFileName()
     try {
         [System.IO.File]::WriteAllText($temp, $result.Text)
-        return Import-PowerShellDataFile -LiteralPath $temp
+        return (ConvertTo-OrdinalBaseline -Table (Import-PowerShellDataFile -LiteralPath $temp))
     } finally {
         Remove-Item -LiteralPath $temp -Force
     }
@@ -1266,8 +1288,10 @@ function Get-PatternBaseline {
     #>
     param([string]$Path)
 
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{} }
-    return Import-PowerShellDataFile -LiteralPath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return (New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal))
+    }
+    return (ConvertTo-OrdinalBaseline -Table (Import-PowerShellDataFile -LiteralPath $Path))
 }
 
 function Invoke-PatternCheck {
