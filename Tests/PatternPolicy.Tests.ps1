@@ -53,12 +53,6 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'ShouldProcess outside a try'; Rule = 'shouldprocess-try'; Text = "if (`$PSCmdlet.ShouldProcess('probe')) { 'yes' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an uncommented SilentlyContinue'; Rule = 'silentlycontinue-comment'; Text = "Get-Item -Path 'x' -ErrorAction SilentlyContinue"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an uncommented Ignore preference'; Rule = 'silentlycontinue-comment'; Text = "`$ErrorActionPreference = 'Ignore'"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a ternary'; Rule = 'ps51-syntax'; Text = "`$value = `$flag ? 1 : 2"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a null-coalescing operator'; Rule = 'ps51-syntax'; Text = "`$value = `$first ?? `$second"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a null-coalescing assignment'; Rule = 'ps51-syntax'; Text = "`$first ??= `$second"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a pipeline chain'; Rule = 'ps51-syntax'; Text = "Get-Item 'a' && Get-Item 'b'"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a null-conditional member'; Rule = 'ps51-syntax'; Text = '${item}?.Name'; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-        @{ Name = 'a null-conditional index'; Rule = 'ps51-syntax'; Text = '(Get-Item x)?[0]'; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a fixed temporary name'; Rule = 'fixed-temp-name'; Text = "Set-Content -LiteralPath ('C:\probe' + '.tmp') -Value 1"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a file write outside the gate'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() Set-Content -LiteralPath 'C:\x' -Value 1 }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = '2>&1 without Continue in a test'; Rule = 'test-child-stderr'; Text = "git status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
@@ -103,6 +97,28 @@ Describe 'Test-ScriptPatterns flags' {
 Describe 'Test-ScriptPatterns parse errors' {
     It 'reports a file that does not parse as parse-error' {
         Get-PatternFixtureFinding -Text 'function {' | ForEach-Object { $_.Rule } | Should -Contain 'parse-error'
+    }
+}
+
+Describe 'Test-ScriptPatterns 5.1 syntax' {
+    # On 5.1 these do not parse at all, so the gate reports them as parse-error; the construct
+    # detection below only runs on a host that can parse the file.
+    It 'reports ps51-syntax for <Name>' -Skip:($PSVersionTable.PSVersion.Major -lt 6) -ForEach @(
+        @{ Name = 'a ternary'; Text = "`$value = `$flag ? 1 : 2" }
+        @{ Name = 'a null-coalescing operator'; Text = "`$value = `$first ?? `$second" }
+        @{ Name = 'a null-coalescing assignment'; Text = "`$first ??= `$second" }
+        @{ Name = 'a pipeline chain'; Text = "Get-Item 'a' && Get-Item 'b'" }
+        @{ Name = 'a null-conditional member'; Text = '${item}?.Name' }
+        @{ Name = 'a null-conditional index'; Text = '(Get-Item x)?[0]' }
+    ) {
+        Get-PatternFixtureFinding -Text $Text | ForEach-Object { $_.Rule } | Should -Contain 'ps51-syntax'
+    }
+
+    It 'reports parse-error for <Name> on Windows PowerShell 5.1' -Skip:($PSVersionTable.PSVersion.Major -ge 6) -ForEach @(
+        @{ Name = 'a ternary'; Text = "`$value = `$flag ? 1 : 2" }
+        @{ Name = 'a pipeline chain'; Text = "Get-Item 'a' && Get-Item 'b'" }
+    ) {
+        Get-PatternFixtureFinding -Text $Text | ForEach-Object { $_.Rule } | Should -Contain 'parse-error'
     }
 }
 
