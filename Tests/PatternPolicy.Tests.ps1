@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 Set-StrictMode -Version 3.0
 # Tests for Tools/Test-ScriptPatterns.ps1 (issue #176), the AST pattern gate. Fixtures are parsed,
-# never run. The rules are exercised through Get-PatternFinding so a host that cannot parse a
-# 7-only construct still reports ps51-syntax from the parse error.
+# never run. The rules are exercised through Get-PatternFinding; a file that does not parse at all
+# is reported under parse-error.
 
 BeforeAll {
     $script:SourceRoot = Split-Path -Parent $PSScriptRoot
@@ -97,6 +97,12 @@ Describe 'Test-ScriptPatterns flags' {
         $text = "& { try { `$PSCmdlet.ShouldProcess('x') } catch { 'x' } } &"
 
         Get-PatternFixtureFinding -Text $text | ForEach-Object { $_.Rule } | Should -Not -Contain 'shouldprocess-try'
+    }
+}
+
+Describe 'Test-ScriptPatterns parse errors' {
+    It 'reports a file that does not parse as parse-error' {
+        Get-PatternFixtureFinding -Text 'function {' | ForEach-Object { $_.Rule } | Should -Contain 'parse-error'
     }
 }
 

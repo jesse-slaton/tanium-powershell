@@ -17,7 +17,8 @@
       silentlycontinue-comment -ErrorAction SilentlyContinue or Ignore, or a preference set to
                                them, with no comment on the line or the line above
       ps51-syntax              syntax Windows PowerShell 5.1 cannot parse: ternary, ?? and ??=,
-                               && and || pipeline chains, ?. and ?[], and (on 5.1) any parse error
+                               && and || pipeline chains, ?. and ?[]
+      parse-error              the script does not parse at all (reported whatever the syntax rules)
 
     Warning-level rules:
       fixed-temp-name          a string constant ending in .tmp
@@ -84,8 +85,8 @@
 
 .NOTES
     Version: 1.0.0
-    Provenance: the rules were first written here for #176. This revision syncs the hardening
-    landed in jesse-slaton/powershell-utilities#230 (commit d264c87, 2026-12-11); that copy and
+    Provenance: the rules were first written here for #176. This revision syncs the parse-error
+    split from jesse-slaton/powershell-utilities#233 (commit 22f01e9, 2026-12-11); that copy and
     this one should diff clean apart from this note and the per-repo .pattern-gate.toml.
 #>
 [CmdletBinding()]
@@ -109,6 +110,7 @@ $script:DefaultSeverity = @{
     'shouldprocess-try'        = 'error'
     'silentlycontinue-comment' = 'error'
     'ps51-syntax'              = 'error'
+    'parse-error'              = 'error'
     'fixed-temp-name'          = 'warning'
     'nested-confirm'           = 'warning'
     'test-child-stderr'        = 'warning'
@@ -122,6 +124,7 @@ $script:Hint = @{
     'shouldprocess-try'        = 'wrap the ShouldProcess call in try/catch: a non-interactive -Confirm throws and the run would carry on'
     'silentlycontinue-comment' = 'add a comment saying why the error is ignored, or let the error surface'
     'ps51-syntax'              = 'rewrite with Windows PowerShell 5.1 syntax (if/else, -or/-and, no ?., ?? or pipeline chains)'
+    'parse-error'              = 'fix the syntax error: the file cannot be parsed'
     'fixed-temp-name'          = 'use a unique temporary path, for example [IO.Path]::GetTempFileName()'
     'nested-confirm'           = 'gate the write with if ($PSCmdlet.ShouldProcess(...)) or pass -WhatIf:$false -Confirm:$false'
     'test-child-stderr'        = 'set $ErrorActionPreference = ''Continue'' before capturing a native command with 2>&1'
@@ -577,10 +580,11 @@ function Get-PatternFinding {
             })
     }
 
-    # ps51-syntax: on 5.1 a file using 7-only syntax does not parse at all.
+    # A parse error is its own rule, so turning ps51-syntax off in a repository that no longer
+    # targets 5.1 cannot hide a file that cannot be parsed.
     if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
         foreach ($error in $parseErrors) {
-            & $add $error.Extent.StartLineNumber 'ps51-syntax' $error.Message
+            & $add $error.Extent.StartLineNumber 'parse-error' $error.Message
         }
     }
 
