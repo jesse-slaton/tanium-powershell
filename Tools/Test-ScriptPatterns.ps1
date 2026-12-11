@@ -1,0 +1,805 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Rejects known-bad PowerShell code patterns from the syntax tree (issue #176).
+
+.DESCRIPTION
+    Parses every tracked .ps1 and .psm1 with the PowerShell parser (nothing is run or
+    dot-sourced) and reports the patterns that keep reaching review:
+
+    Error-level rules:
+      move-force-replace       Move-Item -Force in endpoint code (not a transactional replacement
+                               on Windows PowerShell; use [IO.File]::Replace or [IO.File]::Move)
+      literal-path             a path cmdlet given a variable through -Path (or positionally)
+                               where -LiteralPath exists
+      web-timeout              Invoke-WebRequest / Invoke-RestMethod without -TimeoutSec
+      shouldprocess-try        $PSCmdlet.ShouldProcess outside a try block
+      silentlycontinue-comment -ErrorAction SilentlyContinue or Ignore, or a preference set to
+                               them, with no comment on the line or the line above
+      ps51-syntax              syntax Windows PowerShell 5.1 cannot parse: ternary, ?? and ??=,
+                               && and || pipeline chains, ?. and ?[], and (on 5.1) any parse error
+
+    Warning-level rules:
+      fixed-temp-name          a string constant ending in .tmp
+      nested-confirm           a file-writing cmdlet inside a SupportsShouldProcess function
+                               outside the ShouldProcess gate, without -WhatIf:$false -Confirm:$false
+      test-child-stderr        in test code, a command captured with 2>&1 in a block that does not
+                               set $ErrorActionPreference = 'Continue'
+
+    Output is one line per finding, `path:line rule message`. Exits 1 when any error-level finding
+    remains, 0 when clean, and 2 when the check itself cannot run.
+
+    Suppression. A comment `# pattern-ok: <rule-id> <reason>` on the finding line or the line above
+    suppresses that finding. A suppression naming an unknown rule, or carrying no reason, is itself
+    a finding. This file is repo-agnostic: the rules live here, and per-repo settings live in
+    .pattern-gate.toml at the repository root:
+
+        endpoint = ["Packages/", "Sensors/"]   # move-force-replace scope; absent means every file
+        test     = ["Tests/"]                  # test-child-stderr scope; absent means no file
+        skip     = ["Tests/Fixtures/"]         # paths no rule scans
+        [severity]                             # per-rule override: error, warning or off
+        fixed-temp-name = "warning"
+
+    With no settings file every rule runs at its default severity over every tracked .ps1/.psm1.
+    The file is deliberately a tiny TOML subset; anything it does not understand is an error, so a
+    typo cannot silently weaken the gate.
+
+    Baseline. A file next to the settings file, .pattern-baseline.psd1, records the findings that
+    predate the gate, one count per file and rule. A finding beyond that count is new and fails; an
+    entry that records more than the tree has is stale and also fails, so the baseline only shrinks.
+    Without the file every finding is new. It is the same shrinking-baseline mechanism the sibling
+    repository uses for its standards gate.
+
+.PARAMETER Root
+    Repository root. Defaults to the parent of this script's folder.
+
+.PARAMETER ConfigFile
+    Settings file. Defaults to .pattern-gate.toml in the repository root; a missing file means
+    the defaults.
+
+.PARAMETER BaselineFile
+    Baseline data file. Defaults to .pattern-baseline.psd1 next to the settings file; a missing
+    file means no known findings.
+
+.PARAMETER PassThru
+    Emit the finding objects instead of printing lines, and never exit. For tests.
+
+.EXAMPLE
+    ./Tools/Test-ScriptPatterns.ps1
+
+    Checks the tree and exits 1 when an error-level finding remains.
+
+.EXAMPLE
+    ./Tools/Test-ScriptPatterns.ps1 -Root ../other-repo
+
+    Runs the same rules against another repository, using its own .pattern-gate.toml.
+
+.NOTES
+    Version: 1.0.0
+    Provenance: source copy in jesse-slaton/tanium-powershell (issue #176). A copy in another
+    repository carries a provenance line naming the commit it was taken from.
+#>
+[CmdletBinding()]
+param(
+    [string]$Root,
+    [string]$ConfigFile,
+    [string]$BaselineFile,
+    [switch]$PassThru
+)
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+
+$script:Version = '1.0.0'
+
+$script:DefaultSeverity = @{
+    'move-force-replace'       = 'error'
+    'literal-path'             = 'error'
+    'web-timeout'              = 'error'
+    'shouldprocess-try'        = 'error'
+    'silentlycontinue-comment' = 'error'
+    'ps51-syntax'              = 'error'
+    'fixed-temp-name'          = 'warning'
+    'nested-confirm'           = 'warning'
+    'test-child-stderr'        = 'warning'
+    'suppression'              = 'error'
+}
+
+$script:Hint = @{
+    'move-force-replace'       = 'replace the file with [IO.File]::Replace or [IO.File]::Move, as Move-DriveHealthArtifact does'
+    'literal-path'             = 'use -LiteralPath, or pass a literal string, so a wildcard character in the value cannot match another file'
+    'web-timeout'              = 'add -TimeoutSec so a hung endpoint cannot stall the run'
+    'shouldprocess-try'        = 'wrap the ShouldProcess call in try/catch: a non-interactive -Confirm throws and the run would carry on'
+    'silentlycontinue-comment' = 'add a comment saying why the error is ignored, or let the error surface'
+    'ps51-syntax'              = 'rewrite with Windows PowerShell 5.1 syntax (if/else, -or/-and, no ?., ?? or pipeline chains)'
+    'fixed-temp-name'          = 'use a unique temporary path, for example [IO.Path]::GetTempFileName()'
+    'nested-confirm'           = 'gate the write with if ($PSCmdlet.ShouldProcess(...)) or pass -WhatIf:$false -Confirm:$false'
+    'test-child-stderr'        = 'set $ErrorActionPreference = ''Continue'' before capturing a native command with 2>&1'
+    'suppression'              = 'write "# pattern-ok: <rule-id> <reason>" on the line or the line above'
+}
+
+$script:PathCommand = @('Export-Clixml', 'Get-Content', 'Set-Content', 'Out-File', 'Remove-Item',
+    'Copy-Item', 'Move-Item', 'Test-Path')
+$script:WriteCommand = @('Set-Content', 'Add-Content', 'Out-File', 'Remove-Item', 'Copy-Item',
+    'Move-Item', 'New-Item', 'Export-Clixml', 'Export-Csv', 'Rename-Item', 'Set-Item', 'Set-ItemProperty')
+$script:WebCommand = @('Invoke-WebRequest', 'Invoke-RestMethod')
+$script:SilentValue = @('SilentlyContinue', 'Ignore')
+$script:PreferenceName = @('ErrorActionPreference', 'WarningActionPreference',
+    'InformationActionPreference', 'ProgressActionPreference')
+$script:CommandMetadata = @{}
+
+function Get-CommandMetadata {
+    <#
+    .SYNOPSIS
+        Returns the metadata for a command name, or nothing when the command is unknown.
+    #>
+    param([string]$Name)
+
+    if (-not $script:CommandMetadata.ContainsKey($Name)) {
+        $metadata = $null
+        try {
+            $metadata = @(Get-Command -Name $Name -CommandType Cmdlet, Function -ErrorAction Stop)[0]
+        } catch {
+            # An unknown command has no metadata; callers fall back to the syntax tree.
+            $metadata = $null
+        }
+        $script:CommandMetadata[$Name] = $metadata
+    }
+    return $script:CommandMetadata[$Name]
+}
+
+function Test-NullConditional {
+    <#
+    .SYNOPSIS
+        True when an AST node carries a null-conditional flag (PowerShell 7 only).
+    #>
+    param($Node)
+
+    $property = $Node.PSObject.Properties['NullConditional']
+    return ($null -ne $property -and $property.Value)
+}
+
+function Get-IfCondition {
+    <#
+    .SYNOPSIS
+        Returns the condition of an if clause on either host.
+    #>
+    param($Clause)
+
+    if ($Clause.PSObject.Properties['Condition']) { return $Clause.Condition }
+    if ($Clause.PSObject.Properties['Item1']) { return $Clause.Item1 }
+    return $null
+}
+
+function Get-CommandDetail {
+    <#
+    .SYNOPSIS
+        Splits a command AST into its name, parameters, positional arguments and splat flag.
+    #>
+    param([System.Management.Automation.Language.CommandAst]$Command)
+
+    $name = $Command.GetCommandName()
+    if ($name) { $name = ($name -split '\\')[-1] }
+
+    $detail = [pscustomobject]@{
+        Name       = $name
+        Parameters = @{}
+        Positional = New-Object 'System.Collections.Generic.List[object]'
+        Splatted   = $false
+    }
+
+    $metadata = if ($name) { Get-CommandMetadata -Name $name } else { $null }
+    $elements = @($Command.CommandElements)
+    for ($index = 1; $index -lt $elements.Count; $index++) {
+        $element = $elements[$index]
+        if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+            $parameterName = $element.ParameterName
+            $argument = $element.Argument
+            $takesValue = $true
+            if ($metadata -and $metadata.Parameters.ContainsKey($parameterName)) {
+                $takesValue = -not $metadata.Parameters[$parameterName].SwitchParameter
+            }
+            if ($null -eq $argument -and $takesValue -and $index + 1 -lt $elements.Count -and
+                $elements[$index + 1] -isnot [System.Management.Automation.Language.CommandParameterAst]) {
+                $index++
+                $argument = $elements[$index]
+            }
+            $detail.Parameters[$parameterName] = $argument
+        } elseif ($element -is [System.Management.Automation.Language.VariableExpressionAst] -and $element.Splatted) {
+            $detail.Splatted = $true
+        } else {
+            $detail.Positional.Add($element)
+        }
+    }
+    return $detail
+}
+
+function Test-VariablePath {
+    <#
+    .SYNOPSIS
+        True when a command argument is a variable or a string that interpolates one.
+    #>
+    param($Argument)
+
+    if ($null -eq $Argument) { return $false }
+    if ($Argument -is [System.Management.Automation.Language.VariableExpressionAst]) { return $true }
+    if ($Argument -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+        return $Argument.NestedExpressions.Count -gt 0
+    }
+    if ($Argument -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        return (Test-VariablePath -Argument $Argument.Pipeline)
+    }
+    if ($Argument -is [System.Management.Automation.Language.PipelineAst] -and $Argument.PipelineElements.Count -eq 1) {
+        return (Test-VariablePath -Argument $Argument.PipelineElements[0])
+    }
+    if ($Argument -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        return (Test-VariablePath -Argument $Argument.Expression)
+    }
+    return $false
+}
+
+function Get-CommentLine {
+    <#
+    .SYNOPSIS
+        Returns the line numbers of the comment tokens.
+    #>
+    param([System.Management.Automation.Language.Token[]]$Token)
+
+    foreach ($item in $Token) {
+        if ($item.Kind.ToString() -eq 'Comment') { $item.Extent.StartLineNumber }
+    }
+}
+
+function Get-SuppressionFinding {
+    <#
+    .SYNOPSIS
+        Reports a pattern-ok comment that names no rule, an unknown rule, or carries no reason.
+    #>
+    param([System.Management.Automation.Language.Token[]]$Token, [string]$Path)
+
+    foreach ($item in $Token) {
+        if ($item.Kind.ToString() -ne 'Comment') { continue }
+        if ($item.Text -notmatch '^#\s*pattern-ok:') { continue }
+        $match = [regex]::Match($item.Text, '^#\s*pattern-ok:\s*(?<rule>[A-Za-z0-9-]+)?\s*(?<reason>.*)$')
+        $rule = if ($match.Success) { $match.Groups['rule'].Value } else { '' }
+        $reason = if ($match.Success) { $match.Groups['reason'].Value.Trim() } else { '' }
+        $message = $null
+        if (-not $rule) {
+            $message = 'pattern-ok names no rule'
+        } elseif (-not $script:DefaultSeverity.ContainsKey($rule)) {
+            $message = "pattern-ok names an unknown rule: $rule"
+        } elseif (-not $reason) {
+            $message = "pattern-ok for $rule carries no reason"
+        }
+        if ($message) {
+            [pscustomobject]@{
+                Path    = $Path
+                Line    = $item.Extent.StartLineNumber
+                Rule    = 'suppression'
+                Message = $message
+            }
+        }
+    }
+}
+
+function Get-PatternFinding {
+    <#
+    .SYNOPSIS
+        Returns every rule finding in one parsed file.
+    #>
+    param(
+        [string]$Path,
+        [string]$Text,
+        [bool]$IsEndpoint,
+        [bool]$IsTest
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$parseErrors)
+
+    $finding = New-Object 'System.Collections.Generic.List[object]'
+    $add = {
+        param([int]$Line, [string]$Rule, [string]$Message)
+        $finding.Add([pscustomobject]@{ Path = $Path; Line = $Line; Rule = $Rule; Message = $Message })
+    }
+
+    # ps51-syntax: on 5.1 a file using 7-only syntax does not parse at all.
+    if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
+        foreach ($error in $parseErrors) {
+            & $add $error.Extent.StartLineNumber 'ps51-syntax' $error.Message
+        }
+    }
+
+    $command = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)
+    foreach ($node in $command) {
+        $detail = Get-CommandDetail -Command $node
+        $name = $detail.Name
+        if (-not $name) { continue }
+
+        if ($IsEndpoint -and $name -eq 'Move-Item' -and $detail.Parameters.ContainsKey('Force')) {
+            & $add $node.Extent.StartLineNumber 'move-force-replace' 'Move-Item -Force is not a transactional replacement on Windows PowerShell'
+        }
+
+        if ($script:PathCommand -contains $name -and -not $detail.Parameters.ContainsKey('LiteralPath')) {
+            $pathArgument = $null
+            if ($detail.Parameters.ContainsKey('Path')) {
+                $pathArgument = $detail.Parameters['Path']
+            } elseif ($detail.Positional.Count -gt 0) {
+                $metadata = Get-CommandMetadata -Name $name
+                $first = $null
+                if ($metadata) {
+                    foreach ($parameter in $metadata.Parameters.Values) {
+                        foreach ($attribute in $parameter.Attributes) {
+                            if ($attribute -is [System.Management.Automation.ParameterAttribute] -and $attribute.Position -eq 0) {
+                                $first = $parameter
+                                break
+                            }
+                        }
+                        if ($first) { break }
+                    }
+                }
+                if ($first -and ($first.Name -eq 'Path' -or $first.Name -eq 'FilePath')) {
+                    $pathArgument = $detail.Positional[0]
+                }
+            }
+            if (Test-VariablePath -Argument $pathArgument) {
+                & $add $node.Extent.StartLineNumber 'literal-path' "$name is given a variable path; use -LiteralPath"
+            }
+        }
+
+        if ($script:WebCommand -contains $name -and -not $detail.Parameters.ContainsKey('TimeoutSec') -and -not $detail.Splatted) {
+            & $add $node.Extent.StartLineNumber 'web-timeout' "$name has no -TimeoutSec"
+        }
+
+        if ($detail.Parameters.ContainsKey('ErrorAction') -or $detail.Parameters.ContainsKey('ea')) {
+            $argument = if ($detail.Parameters.ContainsKey('ErrorAction')) { $detail.Parameters['ErrorAction'] } else { $detail.Parameters['ea'] }
+            $value = if ($argument -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $argument.Value } else { $null }
+            if ($value -and ($script:SilentValue -contains $value)) {
+                & $add $node.Extent.StartLineNumber 'silentlycontinue-comment' "ErrorAction $value with no comment"
+            }
+        }
+
+        if ($IsTest -and $script:WriteCommand -notcontains $name) {
+            $merged = @($node.Redirections | Where-Object {
+                    $_ -is [System.Management.Automation.Language.MergingRedirectionAst] -and
+                    $_.FromStream.ToString() -eq 'Error' -and $_.ToStream.ToString() -eq 'Output'
+                })
+            if ($merged.Count -gt 0) {
+                $block = $node
+                $scriptBlock = $null
+                while ($block) {
+                    if ($block -is [System.Management.Automation.Language.ScriptBlockAst]) { $scriptBlock = $block; break }
+                    $block = $block.Parent
+                }
+                $hasContinue = $false
+                if ($scriptBlock) {
+                    $assignments = $scriptBlock.FindAll({
+                            param($inner)
+                            $inner -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                            $inner.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                            $inner.Left.VariablePath.UserPath -eq 'ErrorActionPreference' -and
+                            $inner.Right.Extent.Text -match 'Continue'
+                        }, $true)
+                    $hasContinue = @($assignments).Count -gt 0
+                }
+                if (-not $hasContinue) {
+                    & $add $node.Extent.StartLineNumber 'test-child-stderr' '2>&1 without $ErrorActionPreference = Continue'
+                }
+            }
+        }
+    }
+
+    # ps51-syntax on 7: constructs 5.1 cannot parse.
+    foreach ($node in $ast.FindAll({ param($inner) $true }, $true)) {
+        $typeName = $node.GetType().Name
+        if ($typeName -eq 'TernaryExpressionAst') {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'ternary expression; 5.1 cannot parse it'
+        } elseif ($typeName -eq 'PipelineChainAst') {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'pipeline chain (&& or ||); 5.1 cannot parse it'
+        } elseif ($typeName -eq 'BinaryExpressionAst' -and $node.Operator.ToString() -eq 'QuestionQuestion') {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'null-coalescing operator; 5.1 cannot parse it'
+        } elseif ($typeName -eq 'AssignmentStatementAst' -and $node.Operator.ToString() -eq 'QuestionQuestionEquals') {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'null-coalescing assignment; 5.1 cannot parse it'
+        } elseif ($typeName -eq 'MemberExpressionAst' -and (Test-NullConditional -Node $node)) {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'null-conditional member access; 5.1 cannot parse it'
+        } elseif ($typeName -eq 'InvokeMemberExpressionAst' -and (Test-NullConditional -Node $node)) {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'null-conditional method call; 5.1 cannot parse it'
+        } elseif ($typeName -eq 'IndexExpressionAst' -and (Test-NullConditional -Node $node)) {
+            & $add $node.Extent.StartLineNumber 'ps51-syntax' 'null-conditional index; 5.1 cannot parse it'
+        }
+    }
+
+    foreach ($node in $ast.FindAll({ param($inner) $inner -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+        if ($node.Value -match '\.tmp$') {
+            & $add $node.Extent.StartLineNumber 'fixed-temp-name' "fixed temporary name: $($node.Value)"
+        }
+    }
+
+    foreach ($node in $ast.FindAll({
+                param($inner)
+                $inner -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $inner.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $inner.Member.Value -eq 'ShouldProcess' -and
+                $inner.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $inner.Expression.VariablePath.UserPath -eq 'PSCmdlet'
+            }, $true)) {
+        $inTry = $false
+        $parent = $node.Parent
+        while ($parent) {
+            if ($parent -is [System.Management.Automation.Language.TryStatementAst]) { $inTry = $true; break }
+            $parent = $parent.Parent
+        }
+        if (-not $inTry) {
+            & $add $node.Extent.StartLineNumber 'shouldprocess-try' 'ShouldProcess outside a try block'
+        }
+    }
+
+    foreach ($node in $ast.FindAll({
+                param($inner)
+                $inner -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $inner.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $script:PreferenceName -contains $inner.Left.VariablePath.UserPath -and
+                $inner.Right.Extent.Text -match '(?i)^[''"]?(SilentlyContinue|Ignore)[''"]?$'
+            }, $true)) {
+        & $add $node.Extent.StartLineNumber 'silentlycontinue-comment' "$($node.Left.VariablePath.UserPath) set to $($node.Right.Extent.Text.Trim()) with no comment"
+    }
+
+    # nested-confirm: a file write in a SupportsShouldProcess function outside its gate.
+    foreach ($function in $ast.FindAll({ param($inner) $inner -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        $supports = $false
+        if ($function.Body.ParamBlock) {
+            foreach ($attribute in $function.Body.ParamBlock.Attributes) {
+                if ($attribute.TypeName.Name -ne 'CmdletBinding') { continue }
+                foreach ($named in $attribute.NamedArguments) {
+                    if ($named.ArgumentName -ne 'SupportsShouldProcess') { continue }
+                    if (-not $named.Argument -or $named.Argument.Extent.Text -notmatch '(?i)^\$false$') { $supports = $true }
+                }
+            }
+        }
+        if (-not $supports) { continue }
+
+        foreach ($inner in $function.Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+            $innerDetail = Get-CommandDetail -Command $inner
+            if ($script:WriteCommand -notcontains $innerDetail.Name) { continue }
+            if ($innerDetail.Parameters.ContainsKey('WhatIf') -and $innerDetail.Parameters.ContainsKey('Confirm')) {
+                $whatIf = $innerDetail.Parameters['WhatIf']
+                $confirm = $innerDetail.Parameters['Confirm']
+                if ($whatIf -and $whatIf.Extent.Text -match '(?i)^\$false$' -and $confirm -and $confirm.Extent.Text -match '(?i)^\$false$') { continue }
+            }
+            $gated = $false
+            $parent = $inner.Parent
+            while ($parent -and $parent -ne $function.Body) {
+                if ($parent -is [System.Management.Automation.Language.IfStatementAst]) {
+                    foreach ($clause in $parent.Clauses) {
+                        $condition = Get-IfCondition -Clause $clause
+                        if (-not $condition) { continue }
+                        $calls = $condition.FindAll({
+                                param($n)
+                                $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                                $n.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                                $n.Member.Value -eq 'ShouldProcess'
+                            }, $true)
+                        if (@($calls).Count -gt 0) { $gated = $true }
+                    }
+                }
+                $parent = $parent.Parent
+            }
+            if (-not $gated) {
+                & $add $inner.Extent.StartLineNumber 'nested-confirm' "$($innerDetail.Name) outside the ShouldProcess gate in $($function.Name)"
+            }
+        }
+    }
+
+    # Suppression: a pattern-ok comment on the line or the line above.
+    $commentLines = @(Get-CommentLine -Token $tokens)
+    $suppression = @{}
+    foreach ($item in $tokens) {
+        if ($item.Kind.ToString() -ne 'Comment') { continue }
+        if ($item.Text -notmatch '^#\s*pattern-ok:\s*(?<rule>[A-Za-z0-9-]+)\s+\S') { continue }
+        $rule = [regex]::Match($item.Text, '^#\s*pattern-ok:\s*(?<rule>[A-Za-z0-9-]+)').Groups['rule'].Value
+        $suppression[$rule] = @($suppression[$rule]) + $item.Extent.StartLineNumber
+    }
+
+    $kept = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($item in $finding) {
+        $lines = @()
+        if ($suppression.ContainsKey($item.Rule)) { $lines = @($suppression[$item.Rule]) }
+        if ($lines -contains $item.Line -or $lines -contains ($item.Line - 1)) { continue }
+        if ($item.Rule -eq 'silentlycontinue-comment' -and ($commentLines -contains $item.Line -or $commentLines -contains ($item.Line - 1))) { continue }
+        $kept.Add($item)
+    }
+
+    foreach ($item in (Get-SuppressionFinding -Token $tokens -Path $Path)) { $kept.Add($item) }
+    return $kept.ToArray()
+}
+
+function ConvertFrom-GlobList {
+    <#
+    .SYNOPSIS
+        Reads a TOML array of quoted strings into a string array.
+    #>
+    param([string]$Value, [string]$Source)
+
+    $trimmed = $Value.Trim()
+    if (-not $trimmed.StartsWith('[') -or -not $trimmed.EndsWith(']')) {
+        throw "$Source expects an array of quoted strings, found: $trimmed"
+    }
+    $inner = $trimmed.Substring(1, $trimmed.Length - 2).Trim()
+    if ($inner -eq '') { return @() }
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    $rest = $inner
+    while ($rest -ne '') {
+        $match = [regex]::Match($rest, '\A\s*"(?<item>[^"]*)"\s*(,|\z)')
+        if (-not $match.Success) { throw "$Source has an array entry that is not a quoted string: $rest" }
+        $list.Add($match.Groups['item'].Value)
+        $rest = $rest.Substring($match.Length).TrimStart()
+    }
+    return $list.ToArray()
+}
+
+function ConvertFrom-PatternToml {
+    <#
+    .SYNOPSIS
+        Reads .pattern-gate.toml into the settings object.
+    #>
+    param([string]$Text, [string]$Source)
+
+    $settings = [pscustomobject]@{
+        Endpoint = @()
+        Test     = @()
+        Skip     = @()
+        Severity = @{}
+    }
+
+    $section = ''
+    foreach ($raw in ($Text -split "`r?`n")) {
+        $clean = New-Object System.Text.StringBuilder
+        $inString = $false
+        for ($index = 0; $index -lt $raw.Length; $index++) {
+            $character = $raw[$index]
+            if ($inString) {
+                [void]$clean.Append($character)
+                if ($character -eq '\' -and $index + 1 -lt $raw.Length) { $index++; [void]$clean.Append($raw[$index]) }
+                elseif ($character -eq '"') { $inString = $false }
+            } elseif ($character -eq '"') {
+                $inString = $true
+                [void]$clean.Append($character)
+            } elseif ($character -eq '#') {
+                break
+            } else {
+                [void]$clean.Append($character)
+            }
+        }
+        $line = $clean.ToString().Trim()
+        if ($line -eq '') { continue }
+
+        $header = [regex]::Match($line, '^\[(?<name>[A-Za-z0-9_-]+)\]$')
+        if ($header.Success) {
+            $section = $header.Groups['name'].Value
+            if ($section -ne 'severity') { throw "$Source has an unknown section [$section]" }
+            continue
+        }
+
+        $pair = [regex]::Match($line, '^(?<key>[A-Za-z0-9_-]+)\s*=\s*(?<value>.+)$')
+        if (-not $pair.Success) { throw "$Source has a line that is not key = value: $line" }
+        $key = $pair.Groups['key'].Value
+        $value = $pair.Groups['value'].Value.Trim()
+
+        if ($section -eq 'severity') {
+            if (-not $script:DefaultSeverity.ContainsKey($key)) { throw "$Source names an unknown rule: $key" }
+            $level = $value.Trim('"')
+            if ($level -notin 'error', 'warning', 'off') { throw "$Source severity for $key must be error, warning or off: $level" }
+            $settings.Severity[$key] = $level
+            continue
+        }
+
+        if ($key -notin 'endpoint', 'test', 'skip') { throw "$Source has an unknown key: $key" }
+        $list = @(ConvertFrom-GlobList -Value $value -Source $Source)
+        switch ($key) {
+            'endpoint' { $settings.Endpoint = $list }
+            'test' { $settings.Test = $list }
+            'skip' { $settings.Skip = $list }
+        }
+    }
+    return $settings
+}
+
+function ConvertTo-GlobRegex {
+    <#
+    .SYNOPSIS
+        Converts a path glob to an anchored regular expression.
+    #>
+    param([string]$Glob)
+
+    $normal = ($Glob -replace '\\', '/').TrimStart('/')
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('\A')
+    for ($index = 0; $index -lt $normal.Length; $index++) {
+        $character = $normal[$index]
+        if ($character -eq '*') {
+            if ($index + 1 -lt $normal.Length -and $normal[$index + 1] -eq '*') {
+                $index++
+                if ($index + 1 -lt $normal.Length -and $normal[$index + 1] -eq '/') {
+                    $index++
+                    [void]$builder.Append('(?:.*/)?')
+                } else {
+                    [void]$builder.Append('.*')
+                }
+            } else {
+                [void]$builder.Append('[^/]*')
+            }
+        } elseif ($character -eq '?') {
+            [void]$builder.Append('[^/]')
+        } else {
+            [void]$builder.Append([regex]::Escape([string]$character))
+        }
+    }
+    [void]$builder.Append('\z')
+    return $builder.ToString()
+}
+
+function Test-PathMatch {
+    <#
+    .SYNOPSIS
+        True when a repository-relative path matches any glob.
+    #>
+    param([string]$Path, [string[]]$Glob)
+
+    foreach ($item in $Glob) {
+        if ($Path -cmatch (ConvertTo-GlobRegex -Glob $item)) { return $true }
+    }
+    return $false
+}
+
+function Get-TrackedPowerShellFile {
+    <#
+    .SYNOPSIS
+        Lists the tracked .ps1 and .psm1 files.
+    #>
+    param([string]$RepoRoot)
+
+    $raw = & git -C $RepoRoot ls-files -z -- ':(icase)*.ps1' ':(icase)*.psm1'
+    if ($LASTEXITCODE -ne 0) { throw "git ls-files failed with exit code $LASTEXITCODE in '$RepoRoot'." }
+    $files = @(($raw -join '') -split "`0" | Where-Object { $_ })
+    if ($files.Count -eq 0) { throw "git ls-files returned no PowerShell files in '$RepoRoot'." }
+    return $files
+}
+
+function Get-PatternBaseline {
+    <#
+    .SYNOPSIS
+        Reads the known findings, one count per file and rule.
+    #>
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{} }
+    return Import-PowerShellDataFile -LiteralPath $Path
+}
+
+function Invoke-PatternCheck {
+    <#
+    .SYNOPSIS
+        Runs every rule over the tracked files and splits the findings into known and new.
+    #>
+    param([string]$RepoRoot, [psobject]$Settings, [hashtable]$Baseline = @{})
+
+    $files = @(Get-TrackedPowerShellFile -RepoRoot $RepoRoot)
+    $endpointGlob = @($Settings.Endpoint)
+    $testGlob = @($Settings.Test)
+    $skipGlob = @($Settings.Skip)
+    $finding = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($relative in $files) {
+        $normal = $relative -replace '\\', '/'
+        if (Test-PathMatch -Path $normal -Glob $skipGlob) { continue }
+
+        $full = [System.IO.Path]::Combine($RepoRoot, $relative)
+        if (-not [System.IO.File]::Exists($full)) {
+            throw "Tracked file '$normal' does not resolve under '$RepoRoot'."
+        }
+        $text = [System.IO.File]::ReadAllText($full)
+
+        $isEndpoint = if ($endpointGlob.Count -eq 0) { $true } else { Test-PathMatch -Path $normal -Glob $endpointGlob }
+        $isTest = $testGlob.Count -gt 0 -and (Test-PathMatch -Path $normal -Glob $testGlob)
+
+        foreach ($item in (Get-PatternFinding -Path $normal -Text $text -IsEndpoint $isEndpoint -IsTest $isTest)) {
+            $level = $script:DefaultSeverity[$item.Rule]
+            if ($Settings.Severity.ContainsKey($item.Rule)) { $level = $Settings.Severity[$item.Rule] }
+            if ($level -eq 'off') { continue }
+            $item | Add-Member -NotePropertyName Severity -NotePropertyValue $level
+            $finding.Add($item)
+        }
+    }
+    # Split the findings against the baseline: the first N occurrences of a file and rule are
+    # known, any beyond it are new, and an entry recording more than the tree has is stale.
+    $actual = @{}
+    foreach ($item in $finding) {
+        $key = '{0}|{1}' -f $item.Path, $item.Rule
+        if (-not $actual.ContainsKey($key)) { $actual[$key] = 0 }
+        $actual[$key]++
+    }
+
+    $seen = @{}
+    $unknown = New-Object 'System.Collections.Generic.List[object]'
+    $known = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($item in $finding) {
+        $key = '{0}|{1}' -f $item.Path, $item.Rule
+        if (-not $seen.ContainsKey($key)) { $seen[$key] = 0 }
+        $seen[$key]++
+        $limit = 0
+        if ($Baseline.ContainsKey($item.Path) -and $Baseline[$item.Path].ContainsKey($item.Rule)) {
+            $limit = [int]$Baseline[$item.Path][$item.Rule]
+        }
+        if ($seen[$key] -le $limit) { $known.Add($item) } else { $unknown.Add($item) }
+    }
+
+    $stale = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($file in $Baseline.Keys) {
+        foreach ($rule in $Baseline[$file].Keys) {
+            $key = '{0}|{1}' -f $file, $rule
+            $found = if ($actual.ContainsKey($key)) { $actual[$key] } else { 0 }
+            if ($found -lt [int]$Baseline[$file][$rule]) {
+                $stale.Add([pscustomobject]@{ Path = $file; Rule = $rule; Baseline = [int]$Baseline[$file][$rule]; Found = $found })
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Findings = $finding.ToArray()
+        Unknown  = $unknown.ToArray()
+        Known    = $known.ToArray()
+        Stale    = $stale.ToArray()
+        Files    = $files.Count
+    }
+}
+
+# Dot-sourcing (the tests do) loads the functions and runs nothing.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+try {
+    if (-not (Get-Command -Name git -CommandType Application)) {
+        throw 'git is not on PATH. Tools/Test-ScriptPatterns.ps1 needs git ls-files to list the tracked files.'
+    }
+    if (-not $Root) { $Root = Split-Path -Path $PSScriptRoot -Parent }
+    $top = & git -C $Root rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0) { throw "'$Root' is not inside a git work tree." }
+    $top = ($top -join '').Trim()
+    if (-not $ConfigFile) { $ConfigFile = Join-Path $top '.pattern-gate.toml' }
+    if (-not $BaselineFile) { $BaselineFile = Join-Path $top '.pattern-baseline.psd1' }
+
+    $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{} }
+    if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) {
+        $settings = ConvertFrom-PatternToml -Text ([System.IO.File]::ReadAllText($ConfigFile)) -Source $ConfigFile
+    }
+    $baseline = Get-PatternBaseline -Path $BaselineFile
+
+    $result = Invoke-PatternCheck -RepoRoot $top -Settings $settings -Baseline $baseline
+}
+catch {
+    [Console]::Error.WriteLine("Test-ScriptPatterns: $($_.Exception.Message)")
+    if ($PassThru) { throw }
+    exit 2
+}
+
+if ($PassThru) { return $result }
+
+foreach ($item in $result.Unknown) {
+    Write-Host ('{0}:{1} {2} {3}' -f $item.Path, $item.Line, $item.Rule, $item.Message)
+}
+foreach ($item in $result.Stale) {
+    Write-Host ('STALE {0} {1} (baseline {2}, found {3})' -f $item.Path, $item.Rule, $item.Baseline, $item.Found)
+}
+$errorCount = @($result.Unknown | Where-Object { $_.Severity -eq 'error' }).Count
+$warningCount = @($result.Unknown | Where-Object { $_.Severity -eq 'warning' }).Count
+if ($result.Unknown.Count -gt 0) {
+    Write-Host ''
+    foreach ($rule in ($result.Unknown | ForEach-Object { $_.Rule } | Sort-Object -Unique)) {
+        Write-Host ('fix ({0}): {1}' -f $rule, $script:Hint[$rule])
+    }
+    Write-Host ('{0} new error(s), {1} new warning(s), {2} known, {3} stale in {4} tracked file(s). Suppress one line with "# pattern-ok: <rule-id> <reason>", or fix it.' -f
+        $errorCount, $warningCount, $result.Known.Count, $result.Stale.Count, $result.Files)
+}
+if ($errorCount -gt 0 -or $result.Stale.Count -gt 0) { exit 1 }
+Write-Host ('Test-ScriptPatterns {0}: {1} tracked file(s) checked, {2} known, {3} new warning(s), no new errors.' -f
+    $script:Version, $result.Files, $result.Known.Count, $warningCount)
+exit 0

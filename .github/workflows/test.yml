@@ -195,6 +195,29 @@ jobs:
       - name: Check tracked files for identifiers outside the allowlist
         run: ./Tools/Test-TrackedIdentifiers.ps1
 
+  # Fails on the code patterns that keep reaching review (#176): Move-Item -Force as a file
+  # replacement, a variable -Path where -LiteralPath exists, a web call without -TimeoutSec,
+  # ShouldProcess outside a try, an uncommented SilentlyContinue, 5.1-incompatible syntax, and
+  # three warning-level patterns. Findings that predate the gate live in .pattern-baseline.psd1
+  # and can only shrink. It is meant to be a required check, so it has no paths filter and always
+  # reports. The job reads only the repository, so the token needs contents: read and nothing more.
+  pattern-check:
+    name: Pattern check (AST rules)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tracked PowerShell for rejected patterns
+        run: ./Tools/Test-ScriptPatterns.ps1
+
   # Lints the workflow files: actionlint checks their syntax and expressions (with shellcheck on
   # the run blocks when it is installed), and zizmor checks their security (permissions, injection,
   # pinning, dangerous triggers). It is meant to be a required check, so it has no paths filter
