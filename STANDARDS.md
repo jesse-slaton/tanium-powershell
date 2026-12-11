@@ -517,7 +517,8 @@ suppression with no reason, or naming an unknown rule, is itself a finding.
 
 Per-repository scope and severity overrides live in `.pattern-gate.toml`: the endpoint and test
 folders, skipped paths, and a `[severity]` table. Findings that predate the gate are recorded in
-`.pattern-baseline.psd1`, one count per file and rule; a new occurrence fails and an entry that
-records more than the tree has fails, so the baseline only shrinks (R-31).
+`.pattern-baseline.psd1`, one count per file and rule; a new occurrence fails, an entry that
+records more than the tree has fails, and an entry added or increased over the base branch fails,
+so the baseline only shrinks (R-31). The internal `suppression` rule cannot be turned off.
 
 Checked by #176.

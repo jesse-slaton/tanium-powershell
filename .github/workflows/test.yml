@@ -214,6 +214,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history so the gate can read the base branch's baseline and refuse an added
+          # or increased entry.
+          fetch-depth: 0
 
       - name: Check tracked PowerShell for rejected patterns
         run: ./Tools/Test-ScriptPatterns.ps1

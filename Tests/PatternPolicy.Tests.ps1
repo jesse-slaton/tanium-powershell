@@ -148,12 +148,55 @@ fixed-temp-name = "error"
         { ConvertFrom-PatternToml -Text "[severity]`nnot-a-rule = `"error`"" -Source 'probe.toml' } | Should -Throw
     }
 
+    It 'refuses to override the internal suppression rule' {
+        { ConvertFrom-PatternToml -Text "[severity]`nsuppression = `"off`"" -Source 'probe.toml' } | Should -Throw
+    }
+
+    It 'reports an added or increased baseline entry' {
+        $baseline = @{ 'a.ps1' = @{ 'literal-path' = 2 }; 'b.ps1' = @{ 'web-timeout' = 1 } }
+        $base = @{ 'a.ps1' = @{ 'literal-path' = 1 } }
+
+        @(Get-BaselineIncrease -Baseline $baseline -Base $base).Count | Should -Be 2
+    }
+
+    It 'accepts a lowered or unchanged baseline' {
+        $baseline = @{ 'a.ps1' = @{ 'literal-path' = 1 } }
+        $base = @{ 'a.ps1' = @{ 'literal-path' = 2 } }
+
+        @(Get-BaselineIncrease -Baseline $baseline -Base $base).Count | Should -Be 0
+    }
+
+    It 'reads a baseline committed at a ref' {
+        $repository = New-PatternRepository -Files @{ '.pattern-baseline.psd1' = "@{ 'a.ps1' = @{ 'literal-path' = 1 } }`n" }
+        & git -C $repository -c user.email=test@example.invalid -c user.name=test commit --quiet -m base
+
+        $base = Get-BaselineFromRef -RepoRoot $repository -Ref 'HEAD' -RelativePath '.pattern-baseline.psd1'
+
+        $base['a.ps1']['literal-path'] | Should -Be 1
+    }
+
     It 'puts the baseline next to the settings file' {
         $root = Join-Path -Path $TestDrive -ChildPath 'repo'
         $tools = Join-Path -Path $root -ChildPath 'tools'
         $nested = Join-Path -Path $tools -ChildPath 'gate.toml'
         Get-BaselinePath -ConfigFile $nested -Root $root |
             Should -Be (Join-Path -Path $tools -ChildPath '.pattern-baseline.psd1')
+    }
+
+    It 'resolves a relative settings file against the PowerShell location' {
+        $settingsDirectory = Join-Path -Path $TestDrive -ChildPath 'settings-elsewhere'
+        $null = New-Item -ItemType Directory -Path $settingsDirectory
+        Push-Location -LiteralPath $settingsDirectory
+        try {
+            Resolve-ConfigPath -ConfigFile 'gate.toml' -Root (Join-Path -Path $TestDrive -ChildPath 'repo') |
+                Should -Be (Join-Path -Path $settingsDirectory -ChildPath 'gate.toml')
+        } finally {
+            Pop-Location
+        }
+    }
+
+    It 'defaults the settings file to the repository root' {
+        Resolve-ConfigPath -ConfigFile '' -Root '/repo' | Should -Be (Join-Path -Path '/repo' -ChildPath '.pattern-gate.toml')
     }
 
     It 'resolves a filename-only settings file against the current directory' {

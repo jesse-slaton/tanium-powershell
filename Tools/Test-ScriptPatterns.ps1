@@ -61,6 +61,11 @@
     Baseline data file. Defaults to .pattern-baseline.psd1 next to the settings file; a missing
     file means no known findings.
 
+.PARAMETER BaselineBase
+    Git ref whose baseline is the floor for this one: a PR may lower a count or remove an entry,
+    never add or raise one. Defaults to origin/<base branch> (GITHUB_BASE_REF) or origin/main; a
+    ref with no baseline, such as the commit that first adds the file, is skipped.
+
 .PARAMETER PassThru
     Emit the finding objects instead of printing lines, and never exit. For tests.
 
@@ -84,6 +89,7 @@ param(
     [string]$Root,
     [string]$ConfigFile,
     [string]$BaselineFile,
+    [string]$BaselineBase,
     [switch]$PassThru
 )
 
@@ -688,6 +694,7 @@ function ConvertFrom-PatternToml {
 
         if ($section -eq 'severity') {
             if (-not $script:DefaultSeverity.ContainsKey($key)) { throw "$Source names an unknown rule: $key" }
+            if ($key -eq 'suppression') { throw "$Source cannot override the internal suppression rule." }
             $level = $value.Trim('"')
             if ($level -notin 'error', 'warning', 'off') { throw "$Source severity for $key must be error, warning or off: $level" }
             $settings.Severity[$key] = $level
@@ -768,6 +775,22 @@ function Get-TrackedPowerShellFile {
     return $files
 }
 
+function Resolve-ConfigPath {
+    <#
+    .SYNOPSIS
+        Resolves the settings path once, against the PowerShell location when it is relative.
+    .DESCRIPTION
+        [System.IO.File] resolves a relative path against the process working directory, which
+        Set-Location and Push-Location do not always update. Resolving here keeps the settings
+        file and its baseline beside each other and beside the path the caller sees.
+    #>
+    param([string]$ConfigFile, [string]$Root)
+
+    if (-not $ConfigFile) { return (Join-Path -Path $Root -ChildPath '.pattern-gate.toml') }
+    if ([System.IO.Path]::IsPathRooted($ConfigFile)) { return $ConfigFile }
+    return (Join-Path -Path (Get-Location).ProviderPath -ChildPath $ConfigFile)
+}
+
 function Get-BaselinePath {
     <#
     .SYNOPSIS
@@ -782,6 +805,53 @@ function Get-BaselinePath {
     $directory = Split-Path -Parent -Path $resolved
     if (-not $directory) { $directory = $Root }
     return (Join-Path -Path $directory -ChildPath '.pattern-baseline.psd1')
+}
+
+function Get-BaselineFromRef {
+    <#
+    .SYNOPSIS
+        Reads a baseline committed at a git ref, or returns nothing when the ref has none.
+    #>
+    param([string]$RepoRoot, [string]$Ref, [string]$RelativePath)
+
+    $content = & git -C $RepoRoot show ('{0}:{1}' -f $Ref, $RelativePath) 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+
+    $temp = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($temp, ($content -join "`n"))
+        return Import-PowerShellDataFile -LiteralPath $temp
+    } finally {
+        Remove-Item -LiteralPath $temp -Force
+    }
+}
+
+function Get-BaselineIncrease {
+    <#
+    .SYNOPSIS
+        Lists the baseline entries that were added or increased over a base baseline.
+    .DESCRIPTION
+        The baseline only shrinks: a PR may lower or remove a count, never add an entry or raise
+        one, so a new finding cannot be hidden by editing the baseline.
+    #>
+    param([hashtable]$Baseline, [hashtable]$Base)
+
+    $increase = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($file in $Baseline.Keys) {
+        foreach ($rule in $Baseline[$file].Keys) {
+            $baseCount = 0
+            if ($Base.ContainsKey($file) -and $Base[$file].ContainsKey($rule)) { $baseCount = [int]$Base[$file][$rule] }
+            if ([int]$Baseline[$file][$rule] -gt $baseCount) {
+                $increase.Add([pscustomobject]@{
+                        Path    = $file
+                        Rule    = $rule
+                        Base    = $baseCount
+                        Current = [int]$Baseline[$file][$rule]
+                    })
+            }
+        }
+    }
+    return $increase.ToArray()
 }
 
 function Get-PatternBaseline {
@@ -885,7 +955,7 @@ try {
     $top = & git -C $Root rev-parse --show-toplevel
     if ($LASTEXITCODE -ne 0) { throw "'$Root' is not inside a git work tree." }
     $top = ($top -join '').Trim()
-    if (-not $ConfigFile) { $ConfigFile = Join-Path $top '.pattern-gate.toml' }
+    $ConfigFile = Resolve-ConfigPath -ConfigFile $ConfigFile -Root $top
     if (-not $BaselineFile) { $BaselineFile = Get-BaselinePath -ConfigFile $ConfigFile -Root $top }
 
     $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{} }
@@ -894,7 +964,33 @@ try {
     }
     $baseline = Get-PatternBaseline -Path $BaselineFile
 
+    # The baseline may only shrink. Compare it with the base branch when that branch has one.
+    if (-not $BaselineBase) {
+        $candidates = New-Object 'System.Collections.Generic.List[string]'
+        if ($env:GITHUB_BASE_REF) {
+            $candidates.Add("origin/$($env:GITHUB_BASE_REF)")
+            $candidates.Add($env:GITHUB_BASE_REF)
+        }
+        $candidates.Add('origin/main')
+        $candidates.Add('main')
+        foreach ($candidate in $candidates) {
+            $null = & git -C $top rev-parse --verify --quiet $candidate 2>$null
+            if ($LASTEXITCODE -eq 0) { $BaselineBase = $candidate; break }
+        }
+    }
+    $baseBaseline = $null
+    if ($BaselineBase) {
+        $relativeBaseline = $BaselineFile
+        if ($relativeBaseline.StartsWith($top)) {
+            $relativeBaseline = $relativeBaseline.Substring($top.Length).TrimStart('\', '/') -replace '\\', '/'
+        }
+        $baseBaseline = Get-BaselineFromRef -RepoRoot $top -Ref $BaselineBase -RelativePath $relativeBaseline
+    }
+
     $result = Invoke-PatternCheck -RepoRoot $top -Settings $settings -Baseline $baseline
+    $increase = @()
+    if ($baseBaseline) { $increase = @(Get-BaselineIncrease -Baseline $baseline -Base $baseBaseline) }
+    $result | Add-Member -NotePropertyName BaselineIncrease -NotePropertyValue $increase
 }
 catch {
     [Console]::Error.WriteLine("Test-ScriptPatterns: $($_.Exception.Message)")
@@ -910,6 +1006,9 @@ foreach ($item in $result.Unknown) {
 foreach ($item in $result.Stale) {
     Write-Host ('STALE {0} {1} (baseline {2}, found {3})' -f $item.Path, $item.Rule, $item.Baseline, $item.Found)
 }
+foreach ($item in $result.BaselineIncrease) {
+    Write-Host ('INCREASE {0} {1} (base {2}, current {3})' -f $item.Path, $item.Rule, $item.Base, $item.Current)
+}
 $errorCount = @($result.Unknown | Where-Object { $_.Severity -eq 'error' }).Count
 $warningCount = @($result.Unknown | Where-Object { $_.Severity -eq 'warning' }).Count
 if ($result.Unknown.Count -gt 0) {
@@ -920,7 +1019,7 @@ if ($result.Unknown.Count -gt 0) {
     Write-Host ('{0} new error(s), {1} new warning(s), {2} known, {3} stale in {4} tracked file(s). Suppress one line with "# pattern-ok: <rule-id> <reason>", or fix it.' -f
         $errorCount, $warningCount, $result.Known.Count, $result.Stale.Count, $result.Files)
 }
-if ($errorCount -gt 0 -or $result.Stale.Count -gt 0) { exit 1 }
+if ($errorCount -gt 0 -or $result.Stale.Count -gt 0 -or $result.BaselineIncrease.Count -gt 0) { exit 1 }
 Write-Host ('Test-ScriptPatterns {0}: {1} tracked file(s) checked, {2} known, {3} new warning(s), no new errors.' -f
     $script:Version, $result.Files, $result.Known.Count, $warningCount)
 exit 0
