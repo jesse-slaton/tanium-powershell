@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (197 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (199 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,15 +33,15 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 |---|---|
-| keep | 177 |
+| keep | 179 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 197 |
+| total | 199 |
 
-One module-backed wrapper is still in powershell-utilities (malformed PATH). It moves here with its
-module functions inlined, per #55; #56 adds one self-contained, inlined wrapper per PR. The
-drive-health, shadow-storage and Office-version packages have landed.
+No module-backed wrappers remain in powershell-utilities: #56 moved each one here with its module
+functions inlined, the malformed PATH sensor last (#156). The drive-health, shadow-storage and
+Office-version packages have landed.
 
 ## Inventory
 
@@ -220,6 +220,7 @@ drive-health, shadow-storage and Office-version packages have landed.
 | `Sensors/General/Generate-RenamePlan-Sensor.ps1` | generates RENAME_PLAN.csv renaming proposals from INVENTORY.csv | sensor | yes | missing PARAMETER, EXAMPLE, NOTES | #Requires 5.1; one-time tooling; none else | retire |
 | `Sensors/Get-ComputerInfo.ps1` | reports the computer model (Lenovo-aware) | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject; references undefined $system (should be $ComputerSystem); Write-Host | fix |
 | `Sensors/Get-DriveHealthStats2-Sensor.ps1` | reads the drive-health artifact written by the Export-DriveHealthStats2 package and returns its eight-column pipe-delimited rows unchanged; a missing, unreadable, stale, future-dated or malformed artifact returns one handled error row and exits 0 (R-21), and an empty artifact (the package found no SMART table) returns no rows; Windows-only | sensor | yes | Complete | none found | keep |
+| `Sensors/Get-MalformedPathEntries-Sensor.ps1` | reports malformed PATH entries: unbalanced quotes, a semicolon splitting a drive root from a relative entry, a blank or duplicate entry, a missing directory, a quoted span holding several entries, and a %VAR% that a REG_SZ PATH left unexpanded; one Entry\|Issue\|SuggestedEntry row each, and one handled error row with exit 0 when PATH cannot be analyzed; Windows-only | sensor | yes | Complete | runs on 5.1 and 7.x; each entry is a synchronous directory check, so an unreachable UNC entry measured about 21 s on the Windows 11 VM, over the 1000 ms budget (rule R-18) | keep |
 | `Sensors/Get-NETFrameworkCryptoSettings-Sensor.ps1` | reports the .NET Framework SystemDefaultTlsVersions and SchUseStrongCrypto registry settings from the 64-bit registry view, one pipe-delimited line of eight True/False values | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeAddIns-Sensor.ps1` | lists Office add-ins from the registry, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeCOMAddins-Sensor.ps1` | lists Office COM add-ins from the Click-to-Run platform hive, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
@@ -242,5 +243,6 @@ drive-health, shadow-storage and Office-version packages have landed.
 | `Tools/Hooks/pre-push.ps1` | pre-push hook logic: runs the .gates.toml steps (or the Pester suite directly when gate-runner is absent) before a push | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (run by the shim with pwsh) | keep |
 | `Tools/Install-GitHooks.ps1` | installs, or with -Uninstall removes, the pre-commit and pre-push shims in this clone's hooks directory; opt-in | repository tooling | no | missing NOTES | PowerShell 7 only (the shims call pwsh) | keep |
 | `Tools/Invoke-PesterGate.ps1` | runs the repository Pester suite the way the local gate does | repository tooling | no | missing EXAMPLE, NOTES | PowerShell 7 only (the gate runs pwsh) | keep |
+| `Tools/Test-ScriptPatterns.ps1` | the AST pattern gate: rejects the banned constructs from the syntax tree, compares the checked-in baseline and the base-ref findings, and runs as the Pattern check job | repository tooling | no | Complete | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
 | `Tools/Test-TrackedCharacters.ps1` | rejects emoji and search-hostile characters in tracked files, honoring the .emoji-allow.toml exclusions | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
 | `Tools/Test-TrackedIdentifiers.ps1` | fails on any host, email domain, UNC path, workstation path or IPv4 address in a tracked file that is not on the public-vendor allowlist (reports path:line:col and category, never the text) | repository tooling | no | missing NOTES | declares #Requires -Version 5.1 and runs on 5.1 and 7.x | keep |
