@@ -267,6 +267,13 @@ Rule: anything that runs on an endpoint (sensors, platform packages, deploy
 packages) MUST stay compatible with Windows PowerShell 5.1. Use `#Requires -Version
 5.1` and avoid cmdlets and syntax that only exist in PowerShell 7.
 
+Supported Windows versions: endpoint code targets Windows 10 and later on clients,
+including LTSC releases and devices enrolled in Extended Security Updates (ESU), and
+Windows Server 2012 R2 and later on servers, including servers past Microsoft's end
+of support, with Windows Management Framework 5.1 installed where the OS predates
+it. In these standards, **in-box** means shipped with Windows or with Windows
+PowerShell 5.1 and present by default on every one of those versions.
+
 Checked by review (`#Requires -Version 5.1` presence is part of the header check in
 #45).
 
@@ -288,7 +295,10 @@ restrict `Import-Module`. The exact behavior (module import, dot-sourcing payloa
 files, language mode, execution policy) is recorded once #69 runs, which is
 deferred. Until then, the conservative rule is: packages MUST NOT rely on
 `Import-Module`. Shared code is inlined into the script or dot-sourced from the
-payload, and stays Constrained Language Mode-safe.
+payload, and stays Constrained Language Mode-safe. This bars importing shared code
+as a module. A package MAY call commands from the modules R-32 allows for packages,
+which autoload; if #69 finds autoloading restricted under `TPowershell.exe`, R-32's
+package column is revisited.
 
 Checked by review (deferred to #69).
 
@@ -296,12 +306,12 @@ Checked by review (deferred to #69).
 
 Rule: a sensor's script body is stored in the Tanium console and sent to endpoints
 as text. It has no payload of its own, so it cannot dot-source a file shipped beside
-it. A sensor MUST NOT depend on any module or script file that is not in-box with
-Windows PowerShell 5.1 on Windows (in-box modules such as `Microsoft.PowerShell.*`,
-`CimCmdlets`, `Storage` and `NetAdapter` are fine). That covers `Import-Module`,
-`#Requires -Modules`, `using module`, autoloading from `$env:PSModulePath`, and
-dot-sourcing a file a platform package installed: nothing guarantees the module or
-file is present, or the right version, on every endpoint the sensor reaches.
+it. A sensor MUST NOT depend on any module or script file beyond what R-32 allows
+for sensors: in-box modules, and Windows feature modules with the handling R-32
+requires. That covers `Import-Module`, `#Requires -Modules`, `using module`,
+autoloading from `$env:PSModulePath`, and dot-sourcing a file a platform package
+installed: nothing guarantees the module or file is present, or the right version,
+on every endpoint the sensor reaches.
 
 Shared code reaches a sensor only by being inlined into the sensor body: by hand
 today, and by the build step (issue #68) once it lands, which pastes the shared file
@@ -328,7 +338,51 @@ https://github.com/jesse-slaton/tanium-powershell/issues/55#issuecomment-7296510
 
 Checked by review (the #68 build step and CI stale-copy failure are not yet landed).
 Reviewers check that each inlined copy from powershell-utilities carries the
-provenance line, and that no sensor depends on a module or file that is not in-box.
+provenance line, and that no sensor depends on a module or file R-32 does not allow.
+
+### R-32 Module dependencies
+
+Rule: which modules a script may depend on is set by where the module comes from and
+by the kind of script. "Depend on" covers every route R-16 lists, including a plain
+call to a command that autoloads its module. This rule also covers admin/API
+scripts, which do not run under Tanium, so every category is set in one place.
+
+| Module source | Examples | Sensors | Packages (platform and deploy) | Admin/API scripts |
+| --- | --- | --- | --- | --- |
+| In-box (R-13) | `Microsoft.PowerShell.*`, `CimCmdlets`, `Storage`, `NetAdapter` | allowed | allowed | allowed |
+| A Windows feature or role | `BitLocker`, `Hyper-V` | allowed, handled | allowed, handled | allowed, handled |
+| Remote Server Administration Tools (RSAT) | `ActiveDirectory`, `GroupPolicy` | forbidden | forbidden | allowed, with a dependency note |
+| PowerShell Gallery or any other download | `Az`, `Microsoft.Graph` | forbidden | forbidden | allowed, with a dependency note |
+
+Shared code from this repository or powershell-utilities is not a module dependency:
+it is inlined into a sensor (R-16), and inlined into or dot-sourced from a package's
+payload (R-15), except that code from powershell-utilities is always inlined (R-16).
+
+**Handled** means the script checks that the module or command is available before
+it uses it (for example `Get-Command -Name Get-BitLockerVolume -ErrorAction
+SilentlyContinue`, with the comment R-06 requires), and takes a defined path when it
+is not. A missing-command error is never the handling. The check runs in the process
+Tanium uses (R-14), so a module that exists only for 64-bit PowerShell needs the
+R-14 handling; an allowed module is still bound by R-18.
+
+- A sensor returns `N/A`: as the whole result for a single-column sensor, or as one
+  row with `N/A` in every column, keeping the column count (R-20). `N/A` means there
+  is nothing to report on this endpoint and exits 0; it is distinct from the R-21
+  error row, which means the sensor failed.
+- A platform package writes a log line naming the missing feature (R-24) and exits
+  non-zero with a code documented in its header. A deploy package exits with a
+  failure code that R-27 does not treat as success. Neither ends on an unhandled
+  error.
+- An admin/API script stops with an error that names the missing feature and how to
+  enable it (R-28).
+
+A **dependency note** is an entry under `Prerequisites:` in the script's `.NOTES`
+(R-07) that names each module and where it comes from (the RSAT capability or
+feature name, or the PowerShell Gallery). It SHOULD give the version tested, and the
+script SHOULD declare the module with `#Requires -Modules` unless it installs or
+loads the module itself.
+
+Checked by review.
 
 ## Sensors
 
@@ -457,7 +511,7 @@ Checked by review.
 Rule: an admin/API script runs from an admin workstation, outside Tanium. It MAY use
 PowerShell 7, and MUST declare elevation with `#Requires -RunAsAdministrator` when
 it needs it. It MUST check that the required Tanium components exist and handle a
-missing component.
+missing component. Its module dependencies follow R-32.
 
 Checked by review.
 
