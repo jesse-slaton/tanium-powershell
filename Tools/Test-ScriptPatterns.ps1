@@ -645,11 +645,18 @@ function Get-PatternFinding {
                 break
             }
             if ($parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
-                # '& { ... }' and '. { ... }' run now, inside the try; any other script block is
-                # deferred to a later invocation the try does not cover.
+                # '& { ... }' and '. { ... }' run now, inside the try. A script block handed to a
+                # command as an argument ('& Save-Work { ... }') may be stored and run later, so it
+                # is deferred even though the command has an invocation operator.
                 $invoker = $parent.Parent
-                $immediate = $invoker -is [System.Management.Automation.Language.CommandAst] -and
-                    $invoker.InvocationOperator.ToString() -ne 'Unknown'
+                $immediate = $false
+                if ($invoker -is [System.Management.Automation.Language.CommandAst] -and
+                    $invoker.InvocationOperator.ToString() -ne 'Unknown' -and
+                    $invoker.CommandElements.Count -gt 0) {
+                    $target = $invoker.CommandElements[0]
+                    $immediate = $target.Extent.StartOffset -le $parent.Extent.StartOffset -and
+                        $target.Extent.EndOffset -ge $parent.Extent.EndOffset
+                }
                 if (-not $immediate) { break }
             }
             if ($parent -is [System.Management.Automation.Language.TryStatementAst]) {
