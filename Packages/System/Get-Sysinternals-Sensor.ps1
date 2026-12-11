@@ -133,7 +133,16 @@ function Update-Sysinternals {
                     $Failed = $true
                     continue
                 }
-                if ($PSCmdlet.ShouldProcess($Process.Path, 'Restart')) {
+                $restart = $false
+                try {
+                    $restart = $PSCmdlet.ShouldProcess($Process.Path, 'Restart')
+                }
+                catch {
+                    # A non-interactive -Confirm throws; treat that as not confirmed.
+                    Write-Warning "Restart of $($Process.Name) was not confirmed: $($_.Exception.Message)"
+                    $Failed = $true
+                }
+                if ($restart) {
                     try {
                         Start-Process -FilePath $Process.Path
                     }

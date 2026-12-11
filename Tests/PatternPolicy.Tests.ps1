@@ -61,6 +61,10 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'a fixed temporary name'; Rule = 'fixed-temp-name'; Text = "Set-Content -LiteralPath ('C:\probe' + '.tmp') -Value 1"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a file write outside the gate'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() Set-Content -LiteralPath 'C:\x' -Value 1 }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = '2>&1 without Continue in a test'; Rule = 'test-child-stderr'; Text = "git status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'a call operator with 2>&1'; Rule = 'test-child-stderr'; Text = "& `$Command @Arguments 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'Continue after the command'; Rule = 'test-child-stderr'; Text = "git status 2>&1`n`$ErrorActionPreference = 'Continue'"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'ShouldProcess in a catch block'; Rule = 'shouldprocess-try'; Text = "try { 'x' } catch { `$PSCmdlet.ShouldProcess('probe') }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a write in the else branch'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x')) { 'ok' } else { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
     ) {
         Get-PatternFixtureFinding -Text $Text -Path $Path -IsEndpoint $IsEndpoint -IsTest $IsTest |
             ForEach-Object { $_.Rule } | Should -Contain $Rule
@@ -82,6 +86,8 @@ Describe 'Test-ScriptPatterns accepts' {
         @{ Name = '2>&1 after Continue in a test'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'Continue'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = '2>&1 outside a test'; Rule = 'test-child-stderr'; Text = "git status 2>&1"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'plain Windows PowerShell 5.1 syntax'; Rule = 'ps51-syntax'; Text = "if (`$flag) { `$value = 1 } else { `$value = 2 }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a PowerShell function with 2>&1'; Rule = 'test-child-stderr'; Text = "Invoke-Probe 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
+        @{ Name = 'Move-Item -Force:$false'; Rule = 'move-force-replace'; Text = "Move-Item -Force:`$false -LiteralPath 'a' -Destination 'b'"; Path = 'Packages/Probe.ps1'; IsEndpoint = $true; IsTest = $false }
     ) {
         Get-PatternFixtureFinding -Text $Text -Path $Path -IsEndpoint $IsEndpoint -IsTest $IsTest |
             ForEach-Object { $_.Rule } | Should -Not -Contain $Rule
@@ -135,6 +141,14 @@ fixed-temp-name = "error"
 
     It 'rejects an unknown rule in the severity table' {
         { ConvertFrom-PatternToml -Text "[severity]`nnot-a-rule = `"error`"" -Source 'probe.toml' } | Should -Throw
+    }
+
+    It 'puts the baseline next to the settings file' {
+        $nested = Join-Path -Path 'repo' -ChildPath 'tools/gate.toml'
+        Get-BaselinePath -ConfigFile $nested -Root 'repo' |
+            Should -Be (Join-Path -Path (Join-Path -Path 'repo' -ChildPath 'tools') -ChildPath '.pattern-baseline.psd1')
+        Get-BaselinePath -ConfigFile 'gate.toml' -Root 'repo' |
+            Should -Be (Join-Path -Path 'repo' -ChildPath '.pattern-baseline.psd1')
     }
 
     It 'matches globs with * inside a segment and ** across segments' {

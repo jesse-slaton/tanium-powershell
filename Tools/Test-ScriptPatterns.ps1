@@ -138,7 +138,7 @@ function Get-CommandMetadata {
     if (-not $script:CommandMetadata.ContainsKey($Name)) {
         $metadata = $null
         try {
-            $metadata = @(Get-Command -Name $Name -CommandType Cmdlet, Function -ErrorAction Stop)[0]
+            $metadata = @(Get-Command -Name $Name -ErrorAction Stop)[0]
         } catch {
             # An unknown command has no metadata; callers fall back to the syntax tree.
             $metadata = $null
@@ -171,6 +171,18 @@ function Get-IfCondition {
     return $null
 }
 
+function Get-IfBlock {
+    <#
+    .SYNOPSIS
+        Returns the statement block of an if clause on either host.
+    #>
+    param($Clause)
+
+    if ($Clause.PSObject.Properties['StatementBlock']) { return $Clause.StatementBlock }
+    if ($Clause.PSObject.Properties['Item2']) { return $Clause.Item2 }
+    return $null
+}
+
 function Get-CommandDetail {
     <#
     .SYNOPSIS
@@ -196,7 +208,7 @@ function Get-CommandDetail {
             $parameterName = $element.ParameterName
             $argument = $element.Argument
             $takesValue = $true
-            if ($metadata -and $metadata.Parameters.ContainsKey($parameterName)) {
+            if ($metadata -and $metadata.Parameters -and $metadata.Parameters.ContainsKey($parameterName)) {
                 $takesValue = -not $metadata.Parameters[$parameterName].SwitchParameter
             }
             if ($null -eq $argument -and $takesValue -and $index + 1 -lt $elements.Count -and
@@ -315,10 +327,14 @@ function Get-PatternFinding {
     foreach ($node in $command) {
         $detail = Get-CommandDetail -Command $node
         $name = $detail.Name
-        if (-not $name) { continue }
 
         if ($IsEndpoint -and $name -eq 'Move-Item' -and $detail.Parameters.ContainsKey('Force')) {
-            & $add $node.Extent.StartLineNumber 'move-force-replace' 'Move-Item -Force is not a transactional replacement on Windows PowerShell'
+            $force = $detail.Parameters['Force']
+            # -Force:$false has the same semantics as omitting it.
+            $forceEnabled = -not ($force -and $force.Extent.Text -match '(?i)^\$false$')
+            if ($forceEnabled) {
+                & $add $node.Extent.StartLineNumber 'move-force-replace' 'Move-Item -Force is not a transactional replacement on Windows PowerShell'
+            }
         }
 
         if ($script:PathCommand -contains $name -and -not $detail.Parameters.ContainsKey('LiteralPath')) {
@@ -328,7 +344,7 @@ function Get-PatternFinding {
             } elseif ($detail.Positional.Count -gt 0) {
                 $metadata = Get-CommandMetadata -Name $name
                 $first = $null
-                if ($metadata) {
+                if ($metadata -and $metadata.Parameters) {
                     foreach ($parameter in $metadata.Parameters.Values) {
                         foreach ($attribute in $parameter.Attributes) {
                             if ($attribute -is [System.Management.Automation.ParameterAttribute] -and $attribute.Position -eq 0) {
@@ -360,10 +376,22 @@ function Get-PatternFinding {
             }
         }
 
-        if ($IsTest -and $script:WriteCommand -notcontains $name) {
+        # test-child-stderr only applies to a native command: a PowerShell cmdlet or function
+        # does not write to the process's stderr. A call operator with no static name runs a path
+        # or command from a variable, which is native, so it is checked too.
+        $isNative = $false
+        if ($name) {
+            $metadata = Get-CommandMetadata -Name $name
+            $isNative = ($metadata -and $metadata.CommandType -eq 'Application')
+        } else {
+            $isNative = $true
+        }
+
+        if ($IsTest -and $isNative) {
             $merged = @($node.Redirections | Where-Object {
                     $_ -is [System.Management.Automation.Language.MergingRedirectionAst] -and
-                    $_.FromStream.ToString() -eq 'Error' -and $_.ToStream.ToString() -eq 'Output'
+                    $_.FromStream.ToString() -eq 'Error' -and
+                    $_.ToStream.ToString() -eq 'Output'
                 })
             if ($merged.Count -gt 0) {
                 $block = $node
@@ -374,12 +402,14 @@ function Get-PatternFinding {
                 }
                 $hasContinue = $false
                 if ($scriptBlock) {
+                    # Only an assignment before the command counts: one after it has not run yet.
                     $assignments = $scriptBlock.FindAll({
                             param($inner)
                             $inner -is [System.Management.Automation.Language.AssignmentStatementAst] -and
                             $inner.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
                             $inner.Left.VariablePath.UserPath -eq 'ErrorActionPreference' -and
-                            $inner.Right.Extent.Text -match 'Continue'
+                            $inner.Right.Extent.Text -match 'Continue' -and
+                            $inner.Extent.StartOffset -lt $node.Extent.StartOffset
                         }, $true)
                     $hasContinue = @($assignments).Count -gt 0
                 }
@@ -427,7 +457,14 @@ function Get-PatternFinding {
         $inTry = $false
         $parent = $node.Parent
         while ($parent) {
-            if ($parent -is [System.Management.Automation.Language.TryStatementAst]) { $inTry = $true; break }
+            if ($parent -is [System.Management.Automation.Language.TryStatementAst]) {
+                # Only the try body is protected; a throw in catch or finally is not caught there.
+                if ($node.Extent.StartOffset -ge $parent.Body.Extent.StartOffset -and
+                    $node.Extent.EndOffset -le $parent.Body.Extent.EndOffset) {
+                    $inTry = $true
+                    break
+                }
+            }
             $parent = $parent.Parent
         }
         if (-not $inTry) {
@@ -473,7 +510,11 @@ function Get-PatternFinding {
                 if ($parent -is [System.Management.Automation.Language.IfStatementAst]) {
                     foreach ($clause in $parent.Clauses) {
                         $condition = Get-IfCondition -Clause $clause
-                        if (-not $condition) { continue }
+                        $block = Get-IfBlock -Clause $clause
+                        if (-not $condition -or -not $block) { continue }
+                        # The write must be inside the block that the ShouldProcess call gates.
+                        if ($inner.Extent.StartOffset -lt $block.Extent.StartOffset -or
+                            $inner.Extent.EndOffset -gt $block.Extent.EndOffset) { continue }
                         $calls = $condition.FindAll({
                                 param($n)
                                 $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
@@ -666,6 +707,18 @@ function Get-TrackedPowerShellFile {
     return $files
 }
 
+function Get-BaselinePath {
+    <#
+    .SYNOPSIS
+        Returns the baseline path next to the settings file, or under the root when it has no folder.
+    #>
+    param([string]$ConfigFile, [string]$Root)
+
+    $directory = Split-Path -Parent -Path $ConfigFile
+    if (-not $directory) { $directory = $Root }
+    return (Join-Path -Path $directory -ChildPath '.pattern-baseline.psd1')
+}
+
 function Get-PatternBaseline {
     <#
     .SYNOPSIS
@@ -765,7 +818,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "'$Root' is not inside a git work tree." }
     $top = ($top -join '').Trim()
     if (-not $ConfigFile) { $ConfigFile = Join-Path $top '.pattern-gate.toml' }
-    if (-not $BaselineFile) { $BaselineFile = Join-Path $top '.pattern-baseline.psd1' }
+    if (-not $BaselineFile) { $BaselineFile = Get-BaselinePath -ConfigFile $ConfigFile -Root $top }
 
     $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{} }
     if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) {
