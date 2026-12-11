@@ -496,9 +496,10 @@ Checked by #44.
 
 ### Pattern gate
 
-`Tools/Test-ScriptPatterns.ps1` parses every tracked `.ps1` and `.psm1` and fails on code patterns
-that keep reaching review (#176). It prints `path:line rule message`, exits 1 on a new error-level
-finding or a stale baseline entry, and 0 otherwise.
+`Tools/Test-ScriptPatterns.ps1` parses every tracked `.ps1` and `.psm1` outside the configured
+skip paths and fails on code patterns that keep reaching review (#176). It prints
+`path:line rule message`, exits 1 on a new error-level finding, a stale baseline entry, or a
+baseline entry added or raised over the base, and 0 otherwise.
 
 | Rule | Severity | Detects |
 | --- | --- | --- |
@@ -517,8 +518,13 @@ suppression with no reason, or naming an unknown rule, is itself a finding.
 
 Per-repository scope and severity overrides live in `.pattern-gate.toml`: the endpoint and test
 folders, skipped paths, and a `[severity]` table. Findings that predate the gate are recorded in
-`.pattern-baseline.psd1`, one count per file and rule; a new occurrence fails, an entry that
-records more than the tree has fails, and an entry added or increased over the base branch fails,
-so the baseline only shrinks (R-31). The internal `suppression` rule cannot be turned off.
+`.pattern-baseline.psd1`, one count per file and rule. A new error-level occurrence fails (a new
+warning is reported but does not fail by itself); an entry that records more than the tree has
+fails; and an entry added or raised over the base, or an error-level finding that replaces a
+baselined one at the same count, also fails because the gate compares both the baseline and the
+findings with the base ref. A warning replacement is reported but does not fail. The base
+comparison needs a resolvable base ref: a shallow checkout without the base branch skips it, so
+pass `-BaselineBase <ref>` when the gate cannot resolve one. The baseline therefore only shrinks (R-31). The internal `suppression` rule cannot be turned
+off.
 
 Checked by #176.

@@ -218,8 +218,14 @@ jobs:
           # or increased entry.
           fetch-depth: 0
 
+      - name: Fetch the pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin ${{ github.event.pull_request.base.sha }}
+
       - name: Check tracked PowerShell for rejected patterns
-        run: ./Tools/Test-ScriptPatterns.ps1
+        run: |
+          $base = '${{ github.event.pull_request.base.sha }}'
+          if ($base) { ./Tools/Test-ScriptPatterns.ps1 -BaselineBase $base } else { ./Tools/Test-ScriptPatterns.ps1 }
 
   # Lints the workflow files: actionlint checks their syntax and expressions (with shellcheck on
   # the run blocks when it is installed), and zizmor checks their security (permissions, injection,
