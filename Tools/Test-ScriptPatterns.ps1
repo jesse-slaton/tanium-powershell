@@ -225,10 +225,121 @@ function Get-IfBlock {
     return $null
 }
 
+function Resolve-GateNode {
+    <#
+    .SYNOPSIS
+        Unwraps parentheses, a one-element pipeline and a command expression.
+    #>
+    param($Node)
+
+    while ($null -ne $Node) {
+        if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) { $Node = $Node.Pipeline; continue }
+        if ($Node -is [System.Management.Automation.Language.PipelineAst]) {
+            $elements = @($Node.PipelineElements)
+            if ($elements.Count -eq 1 -and $elements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+                $Node = $elements[0].Expression
+                continue
+            }
+            return $Node
+        }
+        if ($Node -is [System.Management.Automation.Language.CommandExpressionAst]) { $Node = $Node.Expression; continue }
+        return $Node
+    }
+    return $null
+}
+
+function Get-BooleanLiteral {
+    <#
+    .SYNOPSIS
+        Returns $true or $false for a $true/$false literal, or $null for anything else.
+    #>
+    param($Node)
+
+    $Node = Resolve-GateNode $Node
+    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst] -and
+        $Node.VariablePath.IsVariable -and $Node.VariablePath.UserPath -in 'true', 'false') {
+        return ($Node.VariablePath.UserPath -eq 'true')
+    }
+    return $null
+}
+
+function Test-GatePolarity {
+    <#
+    .SYNOPSIS
+        Whether a condition can be true only after a positive ShouldProcess call.
+    .DESCRIPTION
+        Returns P, meaning "true implies a positive ShouldProcess call returned true", and N, the
+        same for false. A comparison to a literal, a negation and a conjunction or disjunction are
+        folded with two-valued logic; anything the analysis does not model is neutral, so a
+        condition that can be true without the call is reported as ungated.
+    #>
+    param($Node)
+
+    $neutral = [pscustomobject]@{ P = $false; N = $false }
+    $Node = Resolve-GateNode $Node
+    if ($null -eq $Node) { return $neutral }
+
+    if ($Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+        if ($Node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $Node.Member.Value -eq 'ShouldProcess' -and
+            $Node.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $Node.Expression.VariablePath.UserPath -eq 'PSCmdlet') {
+            return [pscustomobject]@{ P = $true; N = $false }
+        }
+        return $neutral
+    }
+
+    if ($Node -is [System.Management.Automation.Language.UnaryExpressionAst]) {
+        $kind = $Node.TokenKind.ToString()
+        if ($kind -eq 'Not' -or $kind -eq 'Exclaim') {
+            $inner = Test-GatePolarity $Node.Child
+            return [pscustomobject]@{ P = $inner.N; N = $inner.P }
+        }
+        return $neutral
+    }
+
+    if ($Node -is [System.Management.Automation.Language.BinaryExpressionAst]) {
+        $operator = $Node.Operator.ToString()
+        if ($operator -in 'And', 'Iand', 'Cand') {
+            # 'A -and B' is true only if both are: either side being gated is enough.
+            $left = Test-GatePolarity $Node.Left
+            $right = Test-GatePolarity $Node.Right
+            return [pscustomobject]@{ P = ($left.P -or $right.P); N = ($left.N -and $right.N) }
+        }
+        if ($operator -in 'Or', 'Ior', 'Cor') {
+            # 'A -or B' is true if either is, so both sides must be gated.
+            $left = Test-GatePolarity $Node.Left
+            $right = Test-GatePolarity $Node.Right
+            return [pscustomobject]@{ P = ($left.P -and $right.P); N = ($left.N -or $right.N) }
+        }
+        if ($operator -in 'Ieq', 'Ceq', 'Ine', 'Cne') {
+            # 'X -eq $false' and 'X -ne $true' invert X; the literal may be parenthesized.
+            $leftNode = Resolve-GateNode $Node.Left
+            $rightNode = Resolve-GateNode $Node.Right
+            $rightLiteral = Get-BooleanLiteral $rightNode
+            if ($null -ne $rightLiteral) {
+                $subject = $leftNode
+                $literal = $rightLiteral
+            } else {
+                $leftLiteral = Get-BooleanLiteral $leftNode
+                if ($null -eq $leftLiteral) { return $neutral }
+                $subject = $rightNode
+                $literal = $leftLiteral
+            }
+            $invert = ($operator -in 'Ieq', 'Ceq' -and -not $literal) -or ($operator -in 'Ine', 'Cne' -and $literal)
+            $polarity = Test-GatePolarity $subject
+            if ($invert) { return [pscustomobject]@{ P = $polarity.N; N = $polarity.P } }
+            return $polarity
+        }
+    }
+
+    return $neutral
+}
+
 function Test-PositiveShouldProcess {
     <#
     .SYNOPSIS
-        True when a condition calls ShouldProcess and no negation inverts it.
+        True when a condition can be true only after a positive ShouldProcess call.
     #>
     param($Condition)
 
@@ -238,31 +349,8 @@ function Test-PositiveShouldProcess {
             $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
             $node.Member.Value -eq 'ShouldProcess'
         }, $true)
-    foreach ($call in $calls) {
-        $negations = 0
-        $parent = $call.Parent
-        while ($parent -and $parent -ne $Condition) {
-            if ($parent -is [System.Management.Automation.Language.UnaryExpressionAst]) {
-                $kind = $parent.TokenKind.ToString()
-                if ($kind -eq 'Not' -or $kind -eq 'Exclaim') { $negations++ }
-            } elseif ($parent -is [System.Management.Automation.Language.BinaryExpressionAst]) {
-                # A comparison can invert the result too: -eq $false, -ne $true. The operand that
-                # contains the call may be parenthesized, so use extent containment, not equality.
-                $operator = $parent.Operator.ToString()
-                $leftContains = $parent.Left.Extent.StartOffset -le $call.Extent.StartOffset -and
-                    $parent.Left.Extent.EndOffset -ge $call.Extent.EndOffset
-                $sibling = if ($leftContains) { $parent.Right } else { $parent.Left }
-                $siblingText = $sibling.Extent.Text
-                if ($operator -in 'Ieq', 'Ceq' -and $siblingText -match '(?i)^\$false$') { $negations++ }
-                elseif ($operator -in 'Ine', 'Cne' -and $siblingText -match '(?i)^\$true$') { $negations++ }
-            }
-            $parent = $parent.Parent
-        }
-        # An odd number of inversions is not a reliable gate, even if another call is positive:
-        # short-circuiting can reach the write when the inverted call says no.
-        if ($negations % 2 -ne 0) { return $false }
-    }
-    return @($calls).Count -gt 0
+    if (@($calls).Count -eq 0) { return $false }
+    return (Test-GatePolarity $Condition).P
 }
 
 function Resolve-ParameterName {
@@ -917,7 +1005,10 @@ function Get-TrackedPowerShellFile {
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'git'
-    $psi.Arguments = '-C "' + ($RepoRoot -replace '(\\+)$', '$1$1') + '" ls-files -z'
+    # The root goes in WorkingDirectory, not the argument string: a root containing a quote
+    # cannot be escaped portably there.
+    $psi.WorkingDirectory = $RepoRoot
+    $psi.Arguments = 'ls-files -z'
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -1031,6 +1122,39 @@ function Get-FindingIncrease {
     return $increase.ToArray()
 }
 
+function ConvertTo-GitArgument {
+    <#
+    .SYNOPSIS
+        Quotes one argument for a ProcessStartInfo command line.
+    .DESCRIPTION
+        A repository path or file name may contain a quote. Arguments is one string, parsed with
+        the Windows rules on both hosts, so a quote is backslash-escaped and the value wrapped.
+    #>
+    param([string]$Value)
+
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $builder = New-Object System.Text.StringBuilder
+    $null = $builder.Append([char]'"')
+    $backslashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq [char]'\') { $backslashes++; continue }
+        if ($character -eq [char]'"') {
+            $null = $builder.Append([char]'\', 2 * $backslashes + 1)
+            $null = $builder.Append([char]'"')
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) {
+            $null = $builder.Append([char]'\', $backslashes)
+            $backslashes = 0
+        }
+        $null = $builder.Append($character)
+    }
+    if ($backslashes -gt 0) { $null = $builder.Append([char]'\', 2 * $backslashes) }
+    $null = $builder.Append([char]'"')
+    return $builder.ToString()
+}
+
 function Get-GitBlobText {
     <#
     .SYNOPSIS
@@ -1045,7 +1169,7 @@ function Get-GitBlobText {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'git'
     $psi.WorkingDirectory = $RepoRoot
-    $psi.Arguments = 'show "' + $Ref + ':' + $RelativePath + '"'
+    $psi.Arguments = 'show ' + (ConvertTo-GitArgument ('{0}:{1}' -f $Ref, $RelativePath))
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false

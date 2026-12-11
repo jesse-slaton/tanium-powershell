@@ -71,6 +71,9 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'a parenthesized ShouldProcess compared to false'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if ((`$PSCmdlet.ShouldProcess('x')) -eq `$false) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a ShouldProcess compared to false'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -eq `$false) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'ShouldProcess in a script block passed as an argument'; Rule = 'shouldprocess-try'; Text = "try { & Save-Work { `$PSCmdlet.ShouldProcess('x') } } catch { 'x' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'ShouldProcess compared to a parenthesized false'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -eq (`$false)) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a disjunction that does not require the call'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -or `$enabled) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a disjunction where one branch is inverted'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (-not `$PSCmdlet.ShouldProcess('x') -or `$enabled) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'ShouldProcess in a deferred script block'; Rule = 'shouldprocess-try'; Text = "try { `$work = { `$PSCmdlet.ShouldProcess('x') } } catch { 'x' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a later Stop preference'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'Continue'`n`$ErrorActionPreference = 'Stop'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'an abbreviated -Path'; Rule = 'literal-path'; Text = "Get-Content -Pa `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
@@ -94,6 +97,9 @@ Describe 'Test-ScriptPatterns accepts' {
         @{ Name = 'a web call with a timeout'; Rule = 'web-timeout'; Text = "Invoke-WebRequest -Uri 'https://example.invalid' -TimeoutSec 30"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a splatted web call'; Rule = 'web-timeout'; Text = "Invoke-RestMethod @request"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'an immediately invoked script block inside a try'; Rule = 'shouldprocess-try'; Text = "try { & { `$PSCmdlet.ShouldProcess('x') } } catch { 'x' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a conjunction that requires the call'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -and `$enabled) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a conjunction after another operand'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$enabled -and `$PSCmdlet.ShouldProcess('x')) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
+        @{ Name = 'a disjunction of two calls'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('a') -or `$PSCmdlet.ShouldProcess('b')) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'ShouldProcess under double negation'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (-not (-not `$PSCmdlet.ShouldProcess('x'))) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'ShouldProcess inside a try'; Rule = 'shouldprocess-try'; Text = "try { if (`$PSCmdlet.ShouldProcess('probe')) { 'yes' } } catch { 'no' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a commented SilentlyContinue'; Rule = 'silentlycontinue-comment'; Text = "# The item may not exist.`nGet-Item -Path 'x' -ErrorAction SilentlyContinue"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
@@ -191,6 +197,31 @@ fixed-temp-name = "error"
         $base = Get-BaseFindingCount -RepoRoot $repository -Ref 'HEAD' -Settings $settings -Path @('Probe.ps1')
 
         @(Get-FindingIncrease -Current $current -Base $base).Count | Should -Be 0
+    }
+
+    It 'finds tracked files under a repository path that contains a quote' -Skip:($env:OS -eq 'Windows_NT') {
+        $root = Join-Path -Path $TestDrive -ChildPath 'repo"quoted'
+        $null = New-Item -ItemType Directory -Path $root
+        [System.IO.File]::WriteAllText((Join-Path -Path $root -ChildPath 'Probe.ps1'), "Test-Path -LiteralPath 'x'`n", (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
+        & git -C $root init --quiet
+        & git -C $root add --all
+
+        Get-TrackedPowerShellFile -RepoRoot $root | Should -Contain 'Probe.ps1'
+    }
+
+    It 'reads a base file whose name contains a quote' -Skip:($env:OS -eq 'Windows_NT') {
+        $repository = New-PatternRepository -Files @{ 'Probe.ps1' = 'placeholder' }
+        $content = "Invoke-WebRequest -Uri 'https://example.invalid'`n"
+        $quoted = Join-Path -Path $repository -ChildPath 'Probe"Name.ps1'
+        [System.IO.File]::WriteAllText($quoted, $content, (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
+        & git -C $repository add --all
+        & git -C $repository -c user.email=test@example.invalid -c user.name=test -c commit.gpgsign=false commit --quiet -m base
+        $LASTEXITCODE | Should -Be 0
+
+        $settings = [pscustomobject]@{ Endpoint = @(); Test = @(); Skip = @(); Severity = @{} }
+        $base = Get-BaseFindingCount -RepoRoot $repository -Ref 'HEAD' -Settings $settings -Path @('Probe"Name.ps1')
+
+        @($base.Keys | Where-Object { $_ -like 'Probe"Name.ps1|web-timeout|*' }).Count | Should -BeGreaterThan 0
     }
 
     It 'reads a UTF-32 <Endian> base file the same way as the working tree' -ForEach @(
