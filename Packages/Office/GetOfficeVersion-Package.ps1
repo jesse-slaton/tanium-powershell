@@ -305,8 +305,15 @@ function Get-OfficeC2RVersion {
         if ($null -eq $group -or [string]::IsNullOrEmpty([string](Get-OfficeC2RFeedValue -Object $group -Name 'channelId'))) {
             throw 'The Office release feed has a channel group without a channelId.'
         }
-        if ($null -eq (Get-OfficeC2RFeedValue -Object $group -Name 'officeVersions')) {
+        # Inspect the property, not Get-OfficeC2RFeedValue: an empty array comes back as no
+        # output from a function, which would look like a missing property. An empty group is
+        # valid and is skipped; a non-array officeVersions breaks the contract.
+        $versions = $group.PSObject.Properties['officeVersions']
+        if ($null -eq $versions -or $null -eq $versions.Value) {
             throw "The Office release feed has the channel group '$($group.channelId)' without officeVersions."
+        }
+        if ($versions.Value -isnot [System.Collections.IList]) {
+            throw "The Office release feed has the channel group '$($group.channelId)' with officeVersions that are not an array."
         }
         foreach ($entry in @($group.officeVersions)) {
             if ($null -eq $entry -or [string]::IsNullOrEmpty([string](Get-OfficeC2RFeedValue -Object $entry -Name 'legacyVersion'))) {

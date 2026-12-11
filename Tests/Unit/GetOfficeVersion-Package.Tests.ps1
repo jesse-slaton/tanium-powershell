@@ -171,6 +171,17 @@ Describe 'Get-OfficeC2RVersion' {
         $result[0].EndOfSupportDate | Should -BeExactly ''
     }
 
+    It 'skips a group with an empty officeVersions array and still matches another group' {
+        $feed = '[ { "channelId": "Empty", "channel": "empty", "officeVersions": [] }, ' +
+        '{ "channelId": "Current", "channel": "current", "officeVersions": [ ' +
+        '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "2408", "buildVersion": "17928.20114", ' +
+        '"availabilityDate": "2024-08-27T00:00:00Z", "endOfSupportDate": "2025-02-11T00:00:00Z" } ] } ]'
+        Mock Invoke-WebRequest { [pscustomobject]@{ Content = $feed } }
+        $result = @(Get-OfficeC2RVersion)
+        $result.Count | Should -Be 1
+        $result[0].Channel | Should -BeExactly 'Current Channel'
+    }
+
     It 'matches a feed that is a single group' {
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = Get-FeedJson '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "2408", "buildVersion": "17928.20114", "availabilityDate": "2024-08-27T00:00:00Z", "endOfSupportDate": "2025-02-11T00:00:00Z" }' } }
         $result = @(Get-OfficeC2RVersion)
@@ -251,6 +262,7 @@ Describe 'Get-OfficeC2RVersion' {
         @{ Case = 'a group without officeVersions'; Feed = '[ { "channelId": "Current", "channel": "current" } ]'; Pattern = 'without officeVersions' }
         @{ Case = 'an entry without legacyVersion'; Feed = '[ { "channelId": "Current", "officeVersions": [ { "releaseVersion": "2408" } ] } ]'; Pattern = 'without legacyVersion' }
         @{ Case = 'an object root'; Feed = '{ "channelId": "Current", "officeVersions": [] }'; Pattern = 'not a JSON array' }
+        @{ Case = 'officeVersions that are not an array'; Feed = '[ { "channelId": "Current", "officeVersions": { "legacyVersion": "16.0.17928.20114" } } ]'; Pattern = 'not an array' }
     ) {
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = $Feed } }
         { Get-OfficeC2RVersion } | Should -Throw "*$Pattern*"
