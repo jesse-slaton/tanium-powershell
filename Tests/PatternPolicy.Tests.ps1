@@ -74,18 +74,6 @@ Describe 'Test-ScriptPatterns flags' {
         @{ Name = 'ShouldProcess compared to a parenthesized false'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -eq (`$false)) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a disjunction that does not require the call'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (`$PSCmdlet.ShouldProcess('x') -or `$enabled) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a disjunction where one branch is inverted'; Rule = 'nested-confirm'; Text = "function Set-Probe { [CmdletBinding(SupportsShouldProcess)] param() if (-not `$PSCmdlet.ShouldProcess('x') -or `$enabled) { Set-Content -LiteralPath 'C:\x' -Value 1 } }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
-
-    It 'reports shouldprocess-try across a background pipeline' -Skip:($PSVersionTable.PSVersion.Major -lt 6) {
-        $text = "try { & { `$PSCmdlet.ShouldProcess('x') } & } catch { 'x' }"
-
-        Get-PatternFixtureFinding -Text $text | ForEach-Object { $_.Rule } | Should -Contain 'shouldprocess-try'
-    }
-
-    It 'still accepts a call enclosed by its own try inside the background block' -Skip:($PSVersionTable.PSVersion.Major -lt 6) {
-        $text = "& { try { `$PSCmdlet.ShouldProcess('x') } catch { 'x' } } &"
-
-        Get-PatternFixtureFinding -Text $text | ForEach-Object { $_.Rule } | Should -Not -Contain 'shouldprocess-try'
-    }
         @{ Name = 'ShouldProcess in a deferred script block'; Rule = 'shouldprocess-try'; Text = "try { `$work = { `$PSCmdlet.ShouldProcess('x') } } catch { 'x' }"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
         @{ Name = 'a later Stop preference'; Rule = 'test-child-stderr'; Text = "`$ErrorActionPreference = 'Continue'`n`$ErrorActionPreference = 'Stop'`ngit status 2>&1"; Path = 'Tests/Probe.Tests.ps1'; IsEndpoint = $true; IsTest = $true }
         @{ Name = 'an abbreviated -Path'; Rule = 'literal-path'; Text = "Get-Content -Pa `$probe"; Path = 'Probe.ps1'; IsEndpoint = $true; IsTest = $false }
@@ -97,6 +85,18 @@ Describe 'Test-ScriptPatterns flags' {
     ) {
         Get-PatternFixtureFinding -Text $Text -Path $Path -IsEndpoint $IsEndpoint -IsTest $IsTest |
             ForEach-Object { $_.Rule } | Should -Contain $Rule
+    }
+
+    It 'reports shouldprocess-try across a background pipeline' -Skip:($PSVersionTable.PSVersion.Major -lt 6) {
+        $text = "try { & { `$PSCmdlet.ShouldProcess('x') } & } catch { 'x' }"
+
+        Get-PatternFixtureFinding -Text $text | ForEach-Object { $_.Rule } | Should -Contain 'shouldprocess-try'
+    }
+
+    It 'still accepts a call enclosed by its own try inside the background block' -Skip:($PSVersionTable.PSVersion.Major -lt 6) {
+        $text = "& { try { `$PSCmdlet.ShouldProcess('x') } catch { 'x' } } &"
+
+        Get-PatternFixtureFinding -Text $text | ForEach-Object { $_.Rule } | Should -Not -Contain 'shouldprocess-try'
     }
 }
 
