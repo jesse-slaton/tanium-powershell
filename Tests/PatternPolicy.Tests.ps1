@@ -255,7 +255,7 @@ fixed-temp-name = "error"
     }
 
     It 'keeps case-distinct paths apart in the finding increase' {
-        $base = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+        $base = New-Object -TypeName System.Collections.Hashtable -ArgumentList ([System.StringComparer]::Ordinal)
         $base['A.ps1|literal-path|abc'] = 2
         $current = @(
             [pscustomobject]@{ Path = 'a.ps1'; Rule = 'literal-path'; Line = 1; Code = 'abc' },
