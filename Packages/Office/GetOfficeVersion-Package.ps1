@@ -281,16 +281,23 @@ function Get-OfficeC2RVersion {
     }
 
     $response = Invoke-WebRequest -Uri 'https://clients.config.office.net/releases/v1.0/OfficeReleases' -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    $body = [string]$response.Content
     try {
-        # Assign first, then wrap: Windows PowerShell 5.1's ConvertFrom-Json writes a top-level
-        # JSON array as one object, so @() around the pipeline would give a single element that is
-        # the array itself. @($parsed) enumerates it on both editions, and keeps one group a list.
-        $parsed = $response.Content | ConvertFrom-Json -ErrorAction Stop
-        $groups = @($parsed)
+        $parsed = $body | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
         throw "The Office release feed is not valid JSON: $($_.Exception.Message)"
     }
+    # The contract is a JSON array. Check the text after parsing succeeded, not the parsed object:
+    # a one-group array and a single object are otherwise hard to tell apart once PowerShell has
+    # unrolled them.
+    if ($body.TrimStart() -notmatch '^\[') {
+        throw 'The Office release feed is not a JSON array of channel groups.'
+    }
+    # Assign first, then wrap: Windows PowerShell 5.1's ConvertFrom-Json writes a top-level JSON
+    # array as one object, so @() around the pipeline would give a single element that is the
+    # array itself. @($parsed) enumerates it on both editions, and keeps one group a list.
+    $groups = @($parsed)
     if ($groups.Count -eq 0) {
         throw 'The Office release feed has no channel groups.'
     }
@@ -328,8 +335,12 @@ function Get-OfficeC2RVersion {
             if ($released -isnot [datetime]) {
                 throw "The Office release feed has no availabilityDate for build $($entry.legacyVersion)."
             }
+            $releaseVersion = [string](Get-OfficeC2RFeedValue -Object $entry -Name 'releaseVersion')
+            if ([string]::IsNullOrEmpty($releaseVersion)) {
+                throw "The Office release feed has no releaseVersion for build $($entry.legacyVersion)."
+            }
             [pscustomobject]@{
-                Version          = [string](Get-OfficeC2RFeedValue -Object $entry -Name 'releaseVersion')
+                Version          = $releaseVersion
                 Channel          = $channel
                 Build            = $build
                 ReleaseDate      = $released

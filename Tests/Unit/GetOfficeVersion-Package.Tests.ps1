@@ -250,6 +250,7 @@ Describe 'Get-OfficeC2RVersion' {
         @{ Case = 'a group without channelId'; Feed = '[ { "channel": "current", "officeVersions": [] } ]'; Pattern = 'without a channelId' }
         @{ Case = 'a group without officeVersions'; Feed = '[ { "channelId": "Current", "channel": "current" } ]'; Pattern = 'without officeVersions' }
         @{ Case = 'an entry without legacyVersion'; Feed = '[ { "channelId": "Current", "officeVersions": [ { "releaseVersion": "2408" } ] } ]'; Pattern = 'without legacyVersion' }
+        @{ Case = 'an object root'; Feed = '{ "channelId": "Current", "officeVersions": [] }'; Pattern = 'not a JSON array' }
     ) {
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = $Feed } }
         { Get-OfficeC2RVersion } | Should -Throw "*$Pattern*"
@@ -261,6 +262,8 @@ Describe 'Get-OfficeC2RVersion' {
         @{ Case = 'a bad availabilityDate'; Entry = '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "2408", "buildVersion": "17928.20114", "availabilityDate": "not a date" }'; Pattern = 'availabilityDate' }
         @{ Case = 'a missing availabilityDate'; Entry = '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "2408", "buildVersion": "17928.20114" }'; Pattern = 'availabilityDate' }
         @{ Case = 'a bad endOfSupportDate'; Entry = '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "2408", "buildVersion": "17928.20114", "availabilityDate": "2024-08-27T00:00:00Z", "endOfSupportDate": "soon" }'; Pattern = 'endOfSupportDate' }
+        @{ Case = 'a missing releaseVersion'; Entry = '{ "legacyVersion": "16.0.17928.20114", "buildVersion": "17928.20114", "availabilityDate": "2024-08-27T00:00:00Z" }'; Pattern = 'releaseVersion' }
+        @{ Case = 'an empty releaseVersion'; Entry = '{ "legacyVersion": "16.0.17928.20114", "releaseVersion": "", "buildVersion": "17928.20114", "availabilityDate": "2024-08-27T00:00:00Z" }'; Pattern = 'releaseVersion' }
     ) {
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = Get-FeedJson $Entry } }
         { Get-OfficeC2RVersion } | Should -Throw "*$Pattern*"
