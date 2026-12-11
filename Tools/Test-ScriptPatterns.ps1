@@ -86,8 +86,10 @@
 .NOTES
     Version: 1.0.0
     Provenance: the rules were first written here for #176. This revision syncs the parse-error
-    split from jesse-slaton/powershell-utilities#233 (commit 22f01e9, 2026-12-11); that copy and
-    this one should diff clean apart from this note and the per-repo .pattern-gate.toml.
+    split from jesse-slaton/powershell-utilities#233 (commit 22f01e9, 2026-12-11). This copy
+    deliberately keeps #Requires -Version 5.1 where that one declares 7.0 (see STANDARDS.md,
+    Pattern gate); the two otherwise differ only in this note and cosmetic edits (parameter
+    names, comment wording, formatting), with the per-repo settings in .pattern-gate.toml.
 #>
 [CmdletBinding()]
 param(
