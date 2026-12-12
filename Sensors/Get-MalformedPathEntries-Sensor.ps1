@@ -2,214 +2,210 @@
 
 <#
 .SYNOPSIS
-    Reports malformed entries in the PATH environment variable, one pipe-delimited row each.
+    Reports malformed entries in the PATH environment variable from the file the paired package wrote, one pipe-delimited row each.
 
 .DESCRIPTION
-    Splits the current process PATH (the merged Machine and User PATH) on semicolons
-    outside double quotes (on every semicolon when the quotes are unbalanced) and checks
-    each entry for:
-    - Unbalanced double quotes
-    - A semicolon after a drive root that splits one entry in two: a bare drive root
-      followed by a relative entry, such as C:\;Program Files\Foo, reported as one entry
-      when the joined path (C:\Program Files\Foo) is an existing directory and holds no
-      %VAR% reference (see NOTES)
-    - An empty or blank entry
-    - A duplicate of an earlier entry (case-insensitive)
-    - A directory that does not exist (a bare drive root such as C:\ is never reported)
-    - A quoted entry holding semicolons that is not a directory (stray quotes around entries)
-    - A %VAR% reference that this process can expand but Windows did not: the process
-      PATH is already expanded, so it came from a REG_SZ PATH, where Windows does not
-      expand %VAR%. Reported with SuggestedEntry the entry unchanged, since the fix is
-      to make that PATH REG_EXPAND_SZ, even when a folder with the literal %VAR% name
-      exists (it is never checked for existence). An entry whose variable is not set
-      is checked as written, like any other
-
-    Writes one row per malformed entry, in the order found:
+    Reads <Tanium Client directory>\Tools\MalformedPathEntries\malformed-path-entries.csv, the
+    snapshot the Export-MalformedPathEntries package wrote after it analyzed the PATH (R-30, issue
+    #183), and writes one row per finding, in the order found:
 
         <Entry>|<Issue>|<SuggestedEntry>
 
-    Writes nothing when PATH has no malformed entries. When PATH cannot be analyzed (for
-    example it is empty), writes the single row
+    The issues are the ones the package documents: unbalanced double quotes, a semicolon that
+    splits a drive root from a relative entry, an empty or blank entry, a duplicate, a directory
+    that does not exist, a quoted span holding several entries, and a %VAR% that a REG_SZ PATH
+    left unexpanded. Writes nothing when the snapshot is fresh and reports no findings. Carriage
+    return, line feed and pipe runs inside a field value are replaced with one space, so a row
+    always has exactly three columns; tabs and empty fields are kept.
 
-        PATH could not be analyzed|Sensor error|<message>
+    The sensor only reads the file. It makes no existence probe, never reads or analyzes the PATH,
+    and writes nothing. The Tanium Client directory comes from the Path value of
+    HKLM:\SOFTWARE\Tanium\Tanium Client (64-bit view first, then the 32-bit view); each candidate
+    is tried in turn and the first whose file can be read is used, so a leftover 64-bit key cannot
+    hide a good 32-bit one. The file is the artifact the package published atomically, so the
+    sensor never reads a half-written file.
 
-    and still exits 0, so the sensor always returns a documented row and Tanium's column
-    parsing keeps working; the process exits non-zero only when the sensor itself cannot
-    run. Carriage return, line feed and pipe runs inside a field value are replaced with
-    one space, so a row always has exactly three columns. Read-only: reads PATH and
-    directory existence, changes nothing.
+    The file must have the exact header Entry,Issue,SuggestedEntry,CollectedAtUtc, a first
+    metadata record (empty Entry, Issue CollectionSucceeded or CollectionFailed, a round-trip UTC
+    CollectedAtUtc), and findings that each have an Issue and an empty CollectedAtUtc. The whole
+    snapshot is validated before any finding is written. A snapshot that holds only the metadata
+    record is a healthy PATH. The checks run in this order: read, schema and metadata, future
+    timestamp, stale, CollectionFailed, findings.
 
-    Windows-only: Tanium runs PowerShell sensors on Windows, and this reports the Windows
-    PATH. Runs in-process on Windows PowerShell 5.1 and PowerShell 7.
+    Every handled failure writes exactly one three-column row on the success stream and exits 0
+    (R-21), so Tanium's column parsing keeps working:
 
-    Runtime: each PATH entry is checked with [System.IO.Directory]::Exists, which has no
-    timeout. On the Windows 11 validation VM a local PATH of five entries took about
-    40 ms in total, while one unreachable UNC entry took about 21 s and three took about
-    42 s. A PATH holding an unreachable network entry can therefore exceed the 1000 ms
-    sensor budget (rule R-18) until that entry is removed or rule R-30 work moves the check
-    into a package. The entry is still checked; no network entry is skipped, because
-    skipping changes which findings are reported.
+        PATH results unavailable|Sensor error|<reason>
+
+    The reasons, each ending with an instruction where the package can fix it:
+    - missing: PATH results have not been collected; run the Export-MalformedPathEntries package
+    - empty (no content, or a header with no metadata record): PATH results file is empty; run
+      the Export-MalformedPathEntries package
+    - unreadable (access or sharing failure, CSV that does not parse, wrong header, bad metadata,
+      a finding without an Issue, or no usable Tanium Client directory): PATH results could not
+      be read: <message>; run the Export-MalformedPathEntries package
+    - future (more than 5 minutes ahead of now): PATH results have a future timestamp; check the
+      endpoint clock
+    - stale (older than 26 hours): PATH results are stale (collected <yyyy-MM-dd HH:mm> UTC, limit
+      26 hours); run the Export-MalformedPathEntries package
+
+    A fresh CollectionFailed snapshot (the package could not analyze the PATH, for example it was
+    empty) writes the row
+
+        PATH could not be analyzed|Sensor error|<message>; rerun the Export-MalformedPathEntries package
+
+    The age comes from the CollectedAtUtc inside the file, which survives a copy or a restore,
+    and is compared with this endpoint's clock. The 26 hours assume the package runs daily plus 2
+    hours; change the MaxAgeHours default of Get-MalformedPathRow if the schedule differs.
+
+    Windows-only: Tanium runs PowerShell sensors on Windows, and this reports the Windows PATH.
+    Read-only (R-17): it reads one registry value and one file. Runs in-process on Windows
+    PowerShell 5.1 and PowerShell 7.
+
+    The file is trusted: it is only as safe as the folder it sits in. Under the default Tanium
+    Client directory only SYSTEM and administrators can write there; a client installed in a
+    folder that standard users can write would let them forge the result.
 
 .EXAMPLE
     .\Get-MalformedPathEntries-Sensor.ps1
 
     C:\;Program Files\Foo|Incorrect semicolon after drive letter, suggest joining|C:\Program Files\Foo
 
-    Example shape only; the rows depend on the computer's PATH.
+    Example shape only; the rows depend on the snapshot the package wrote.
 
 .NOTES
     Windows PowerShell 5.1 or PowerShell 7 on Windows only. No admin rights needed.
     Published as an endpoint sensor with three columns: Entry, Issue, SuggestedEntry.
+    Pairs with Packages/System/Export-MalformedPathEntries-Package.ps1.
     Imported from jesse-slaton/powershell-utilities at
     759837f06d42a6d10c38da2dfbaf247572b1e033, from
     Scripts/System/Get-MalformedPathEntries-Sensor.ps1,
     Modules/PathRepair/Public/Get-MalformedPathEntry.ps1 and
-    Modules/PathRepair/Private/PathHelpers.ps1.
+    Modules/PathRepair/Private/PathHelpers.ps1. The analysis moved to the package in #183; this
+    script keeps the #181 row formatter.
+
+    The file is read with [System.IO.File]::ReadAllText and parsed with ConvertFrom-Csv rather
+    than Import-Csv: it is the same parser, and ReadAllText raises typed exceptions (file not
+    found, access denied) that the sensor classifies, with no provider startup cost on the 32-bit
+    host.
+
+    R-18 history this split retires: the all-in-one sensor took about 21 s with one unreachable
+    UNC entry on the Windows 11 validation VM (about 42 s with three), against the 1000 ms budget.
+    The sensor now does no PATH check and no network access.
+
+    Rule R-17 allowlist: the script calls only its own functions, Set-StrictMode and
+    ConvertFrom-Csv, and it never probes for a file or directory first, because a probe that
+    reports an access failure as not found would hide the real cause.
 #>
 [CmdletBinding()]
 param ()
 
 Set-StrictMode -Version 3.0
 
-function Get-MalformedPathEntry {
+
+function Get-TaniumClientPathFromView {
     <#
     .SYNOPSIS
-        Reports malformed entries in the PATH environment variable of the current process.
+        Returns the raw Path value of the Tanium Client registry key in one registry view, or $null.
 
     .DESCRIPTION
-        Splits the current process PATH on semicolons outside double quotes and checks each
-        entry, as this script's help describes. Outputs one object per malformed entry with
-        Entry, Issue and SuggestedEntry properties. When an entry has several issues, the
-        last check that matched wins, in the order listed, except that a duplicate copy of an
-        unexpanded %VAR% entry stays a Duplicate entry (Delete): the first copy carries the
-        %VAR% report. SuggestedEntry is either a corrected entry or the word Delete. For a
-        split drive root, Entry is the pair as it appears in PATH and SuggestedEntry the
-        joined path, or Delete when the joined path repeats an earlier entry. A later entry
-        equal to a joined path (C:\;Tools;C:\Tools) is a duplicate only once that join is
-        applied, so it is reported with the Issue naming the joined entry and SuggestedEntry
-        'Delete after joining' (not a bare Delete); a later entry equal to a real earlier
-        entry stays a plain duplicate to Delete. Reads only; changes nothing.
+        Opens the given registry view and reads the Path value of the Tanium Client key. The raw
+        value (still possibly quoted or empty) is returned; the caller trims it and checks its
+        shape. Kept in its own function so tests can mock the per-view read (the seam).
 
-        The alias Get-MalformedPathEntries is kept.
+    .PARAMETER View
+        'Registry64' or 'Registry32': which registry view to open.
 
     .EXAMPLE
-        Get-MalformedPathEntry
-
-        Lists the malformed entries of the current PATH.
-
-    .EXAMPLE
-        Get-MalformedPathEntry | ForEach-Object { "$($_.Entry)|$($_.Issue)|$($_.SuggestedEntry)" }
-
-        Formats the result as pipe-delimited rows.
-
-    .NOTES
-        A drive root followed by a rooted entry (C:\;D:\Tools), a quoted one, or a join that
-        is not an existing directory is not a split entry. Nor is a join holding a %VAR%
-        reference: the process PATH is already expanded, so that %VAR% is one Windows did
-        not expand, and such a pair is not joined. The entry after the drive root is then
-        checked on its own, as listed above.
+        Get-TaniumClientPathFromView -View Registry64
     #>
     [CmdletBinding()]
-    [Alias('Get-MalformedPathEntries')]
-    param ()
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [Microsoft.Win32.RegistryView]$View
+    )
 
-    $pathRaw = Read-EnvironmentVariable -Name 'PATH'
-    if ([string]::IsNullOrEmpty($pathRaw)) {
-        Write-Error 'An error occurred while analyzing the PATH variable: The PATH environment variable is empty or not set.'
-        return
+    $result = $null
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+    $subKey = $null
+    try {
+        $subKey = $baseKey.OpenSubKey('SOFTWARE\Tanium\Tanium Client')
+        if ($subKey) {
+            $value = $subKey.GetValue('Path')
+            if ($value -is [string]) { $result = $value }
+        }
     }
+    finally {
+        if ($subKey) { $subKey.Dispose() }
+        $baseKey.Dispose()
+    }
+    $result
+}
 
-    # Remove leading/trailing semicolons and split on semicolons outside quotes
-    $pathEntries = @(Split-PathValue -Value $pathRaw.Trim(';'))
-    $seenPaths = @{}
-    # Joined paths proposed so far. A later entry equal to one is a duplicate only once that join
-    # is applied, so it is not in $seenPaths (which holds real entries).
-    $joinedPaths = @{}
+function Get-MalformedPathClientCandidate {
+    <#
+    .SYNOPSIS
+        Returns the candidate Tanium Client directories, 64-bit view first.
 
-    for ($index = 0; $index -lt $pathEntries.Count; $index++) {
-        $entry = $pathEntries[$index]
-        $suggestedEntry = $entry
-        $issue = $null
+    .DESCRIPTION
+        Reads the Path value in the 64-bit then the 32-bit registry view (R-14), trims whitespace
+        and surrounding double quotes, and keeps a value that is a drive-rooted path (a drive letter, a colon and a backslash first). A
+        UNC, device, relative or drive-relative value is refused by its text alone. There is no
+        existence probe: the caller reads the file under each candidate and keeps the first that
+        reads. Duplicates are dropped.
 
-        # The pair is reported once, and the entry after the drive root is not checked alone.
-        if ($index + 1 -lt $pathEntries.Count) {
-            $next = $pathEntries[$index + 1]
-            $joined = Join-SplitDriveRoot -Entry $entry -Next $next
-            # The process PATH is already expanded, so any %VAR% still in it is one Windows did
-            # not expand: the REG_SZ rule of Repair-PathEntry applies, and such a pair is not
-            # joined. Its halves are checked one by one below.
-            if ($joined -and $joined -notmatch '%[^%;]+%' -and (Test-PathDirectory -Path $joined -Literal)) {
-                if ($seenPaths.ContainsKey($joined) -or $joinedPaths.ContainsKey($joined)) {
-                    [PSCustomObject]@{
-                        Entry          = "$entry;$next"
-                        Issue          = 'Incorrect semicolon after drive letter, joined entry is a duplicate'
-                        SuggestedEntry = 'Delete'
-                    }
-                } else {
-                    [PSCustomObject]@{
-                        Entry          = "$entry;$next"
-                        Issue          = 'Incorrect semicolon after drive letter, suggest joining'
-                        SuggestedEntry = $joined
-                    }
-                    $joinedPaths[$joined] = $true
-                }
-                $index++
-                continue
-            }
+    .EXAMPLE
+        Get-MalformedPathClientCandidate
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    $candidates = @()
+    foreach ($view in 'Registry64', 'Registry32') {
+        try {
+            $candidate = Get-TaniumClientPathFromView -View $view
         }
-
-        $quoteCount = ($entry -split '"').Count - 1
-        if ($quoteCount % 2 -ne 0) {
-            $suggestedEntry = $entry -replace '"', ''
-            $issue = 'Unbalanced double-quotes, suggest removal'
+        catch {
+            # A failing view must not stop the fallback to the other one; the reader reports a
+            # missing artifact when neither view yields a usable directory.
+            continue
         }
+        if (-not $candidate) { continue }
+        $candidate = $candidate.Trim().Trim('"')
+        if ($candidate -notmatch '^[A-Za-z]:\\') { continue }
+        # A mapped network drive reports Network without being contacted; a read from it could
+        # still block, so only a fixed local drive is a candidate.
+        if ((Get-MalformedPathDriveType -Path $candidate) -ne [System.IO.DriveType]::Fixed) { continue }
+        if ($candidates -notcontains $candidate) { $candidates += $candidate }
+    }
+    $candidates
+}
 
-        if ([string]::IsNullOrWhiteSpace($entry)) {
-            $issue = 'Empty or blank entry'
-            $suggestedEntry = 'Delete'
-        }
+function Get-MalformedPathDriveType {
+    <#
+    .SYNOPSIS
+        Returns the drive type of a drive-rooted path, or nothing when it cannot be read.
 
-        $duplicate = $seenPaths.ContainsKey($entry)
-        if ($duplicate) {
-            $issue = 'Duplicate entry'
-            $suggestedEntry = 'Delete'
-        } else {
-            $seenPaths[$entry] = $true
-            if ($joinedPaths.ContainsKey($entry)) {
-                # Only a proposed join repeats it: deleting this copy without that join would lose it.
-                $issue = "Duplicate of the joined entry '$entry' above, only once that join is applied"
-                $suggestedEntry = 'Delete after joining'
-            }
-        }
+    .DESCRIPTION
+        Reads [System.IO.DriveInfo] for the path's root. This is local mount metadata, so a mapped
+        but unreachable network drive reports Network without being contacted; the caller then
+        refuses it, because reading an artifact from it could block the sensor (R-18).
 
-        # The process PATH is already expanded, so a %VAR% left in it was never expanded by
-        # Windows (a REG_SZ PATH). That is reported whether or not a folder of that literal
-        # name exists, since the user means the expanded folder; a duplicate copy keeps its
-        # Delete suggestion (the first copy carries this report). Every other entry is
-        # checked as written.
-        $unexpanded = $entry -match '%[^%;]+%' -and [System.Environment]::ExpandEnvironmentVariables($entry) -cne $entry
-        if ($unexpanded) {
-            if (-not $duplicate) {
-                $issue = 'REG_SZ PATH: %VAR% is not expanded by Windows, suggest REG_EXPAND_SZ'
-                $suggestedEntry = $entry
-            }
-        } elseif ($entry -notmatch '^("?)[A-Z]:\\\1$' -and -not (Test-PathDirectory -Path $entry -Literal)) {
-            # A drive root, with or without a balanced pair of quotes, is exempt. -notmatch ignores case.
-            $issue = 'Non-existent directory'
-            $suggestedEntry = 'Delete'
-            if ($entry -match '^"(?=[^"]*[^";\s])[^"]*;[^"]*"$') {
-                $issue = 'Quoted span holds several entries, suggest removing the quotes'
-                $suggestedEntry = @($entry.Trim('"') -split ';' | Where-Object { $_.Trim() }) -join ';'
-            }
-        }
+    .PARAMETER Path
+        A drive-rooted path such as a Tanium Client directory.
+    #>
+    [CmdletBinding()]
+    param ([string]$Path)
 
-        if ($issue) {
-            [PSCustomObject]@{
-                Entry          = $entry
-                Issue          = $issue
-                SuggestedEntry = $suggestedEntry
-            }
-        }
+    try {
+        $root = [System.IO.Path]::GetPathRoot($Path)
+        if ([string]::IsNullOrEmpty($root)) { return $null }
+        ([System.IO.DriveInfo]::new($root)).DriveType
+    }
+    catch {
+        return $null
     }
 }
 
@@ -251,181 +247,309 @@ function Format-PathSensorRow {
     '{0}|{1}|{2}' -f ($Entry -replace $pattern, ' '), ($Issue -replace $pattern, ' '), ($SuggestedEntry -replace $pattern, ' ')
 }
 
-function Read-EnvironmentVariable {
+function Format-PathSensorError {
     <#
     .SYNOPSIS
-        Returns the value of an environment variable in one scope.
+        Formats one handled failure as its three-column error row.
 
     .DESCRIPTION
-        Calls [System.Environment]::GetEnvironmentVariable. Returns $null when the variable
-        is not set. Reads only; changes nothing.
+        Outputs '<Title>|Sensor error|<Reason>' with carriage return, line feed and pipe runs in
+        the reason replaced by one space. An empty reason becomes 'unknown error', so a failure
+        with no message still writes its row (R-21).
 
-    .PARAMETER Name
-        The variable name, such as PATH.
+    .PARAMETER Title
+        The first column: 'PATH results unavailable' or 'PATH could not be analyzed'.
 
-    .PARAMETER Target
-        Process (the default), User or Machine.
+    .PARAMETER Reason
+        The failure text.
 
     .EXAMPLE
-        Read-EnvironmentVariable -Name PATH
+        Format-PathSensorError -Title 'PATH results unavailable' -Reason 'PATH results file is empty'
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param (
-        [Parameter(Mandatory = $true)]
-        [string]$Name,
+    param(
+        [Parameter(Mandatory)]
+        [string]$Title,
 
-        [System.EnvironmentVariableTarget]$Target = 'Process'
+        [AllowEmptyString()]
+        [string]$Reason
     )
 
-    [System.Environment]::GetEnvironmentVariable($Name, $Target)
+    if (-not $Reason -or -not $Reason.Trim()) {
+        $Reason = 'unknown error'
+    }
+    '{0}|Sensor error|{1}' -f $Title, ($Reason -replace '[\r\n|]+', ' ')
 }
 
-function Test-PathDirectory {
+function Test-MalformedPathReparsePoint {
     <#
     .SYNOPSIS
-        Reports whether a PATH entry names an existing directory.
+        True when any component of a path is a reparse point (a symlink or junction).
 
     .DESCRIPTION
-        Strips surrounding double quotes, expands %VAR% references for this check only (the
-        entry itself is never changed) unless Literal is set, and returns $true when the
-        result is an existing file-system directory, $false otherwise (including for a blank
-        entry). Uses [System.IO.Directory]::Exists, so the path is taken literally (no
-        wildcards, no PowerShell drives such as Env: or ~), and a relative entry is resolved
-        against the process working directory. Reads only; changes nothing.
+        A fixed client drive does not stop a directory under it from being a symlink to a UNC
+        share; reading through it would perform network I/O and could block the sensor. Every
+        component is checked with File.GetAttributes before the caller reads the file. A missing
+        component is not a reparse point: the read reports it.
 
     .PARAMETER Path
-        The PATH entry to check.
-
-    .PARAMETER Literal
-        Check the entry as written, without expanding %VAR% references: Windows does not
-        expand them in a REG_SZ PATH or in a process PATH, which is already expanded.
-
-    .EXAMPLE
-        Test-PathDirectory -Path 'C:\Windows\System32'
+        The artifact path.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param (
-        [AllowEmptyString()]
-        [string]$Path,
-
-        [switch]$Literal
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
     )
 
-    $trimmed = $Path.Trim('"')
-    if (-not $Literal) {
-        $trimmed = [System.Environment]::ExpandEnvironmentVariables($trimmed)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    $current = $root
+    foreach ($part in ($full.Substring($root.Length) -split '[\\/]')) {
+        if (-not $part) { continue }
+        $current = [System.IO.Path]::Combine($current, $part)
+        try {
+            $attributes = [System.IO.File]::GetAttributes($current)
+        }
+        catch {
+            return $false
+        }
+        if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
     }
-    if ([string]::IsNullOrWhiteSpace($trimmed)) {
-        return $false
-    }
-    # Not Test-Path: it is provider-aware, so '~', 'Env:' or 'HKCU:\' would count as directories.
-    [System.IO.Directory]::Exists($trimmed)
+    return $false
 }
 
-function Join-SplitDriveRoot {
+function Read-MalformedPathArtifactText {
     <#
     .SYNOPSIS
-        Joins a bare drive root and the relative entry after it, when they read as one path.
+        Returns the artifact's text. Throws when the file cannot be read.
 
     .DESCRIPTION
-        A misplaced semicolon (C:\;Program Files\Foo) splits one PATH entry into a bare drive
-        root and a relative remainder. When Entry is an unquoted bare drive root and Next
-        is relative (not blank, no drive, not starting with a backslash, a slash, %, a
-        dot or white space, and holding no double quote anywhere), outputs Entry followed
-        by Next. Otherwise outputs $null, so a stray quote is left to UnbalancedQuotes.
-        Checks text only; whether the joined path exists is the caller's test.
+        [System.IO.File]::ReadAllText throws a typed exception for a missing file or folder, an
+        access failure or a sharing violation, and honors a UTF-8 BOM. It also avoids the
+        provider-cmdlet startup cost on the 32-bit 5.1 host. No existence check comes first.
 
-    .PARAMETER Entry
-        The PATH entry that may be a bare drive root.
-
-    .PARAMETER Next
-        The PATH entry right after it.
+    .PARAMETER Path
+        The artifact path.
 
     .EXAMPLE
-        Join-SplitDriveRoot -Entry 'C:\' -Next 'Program Files\Foo'
+        Read-MalformedPathArtifactText -Path 'C:\Program Files\Tanium\Tanium Client\Tools\MalformedPathEntries\malformed-path-entries.csv'
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param (
-        [AllowEmptyString()]
-        [string]$Entry,
-
-        [AllowEmptyString()]
-        [string]$Next
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
     )
 
-    if ($Entry -notmatch '^[A-Za-z]:\\$' -or [string]::IsNullOrWhiteSpace($Next) -or $Next -match '^([A-Za-z]:|[\\/%.\s])' -or $Next.Contains('"')) {
-        return $null
+    if (Test-MalformedPathReparsePoint -Path $Path) {
+        throw 'the artifact path contains a reparse point (a symlink or junction), which could reach a network share'
     }
-    $Entry + $Next
+    [System.IO.File]::ReadAllText($Path)
 }
 
-function Split-PathValue {
+function ConvertFrom-MalformedPathSnapshot {
     <#
     .SYNOPSIS
-        Splits a PATH value into its entries, keeping quoted semicolons inside an entry.
+        Parses and validates the snapshot text, returning its metadata and findings.
 
     .DESCRIPTION
-        Splits on every semicolon that is outside double quotes, so 'A;"B;C";D' gives A,
-        "B;C" and D. Only a quoted span that covers the whole entry keeps its semicolons:
-        any other segment that still holds a semicolon (two stray quotes, 'A";B;C"') is
-        split on every semicolon. When the value has an odd number of double quotes,
-        quoting cannot be trusted and the value is split on every semicolon instead. Outputs
-        one string per entry, including empty ones; an empty value gives one empty entry.
+        Parses the text with ConvertFrom-Csv and validates the whole snapshot before anything is
+        returned. Outputs one object with State (Ok or Empty), Metadata (the first record, Ok
+        only), CollectedAtUtc (a UTC DateTime, Ok only) and Findings. Blank or whitespace-only
+        text, and a header with no record, give Empty. Throws a message fit for the unreadable row
+        when the CSV does not parse, a record lacks a field, the header is not exactly Entry,
+        Issue, SuggestedEntry, CollectedAtUtc, the first record is not a valid metadata record, or
+        a later record is a metadata record, has a timestamp, or has no Issue.
 
-    .PARAMETER Value
-        The PATH value to split.
+    .PARAMETER Text
+        The artifact text.
 
     .EXAMPLE
-        Split-PathValue -Value 'C:\Windows;"C:\Program Files\Tool";C:\Bin'
+        ConvertFrom-MalformedPathSnapshot -Text $text
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    if (-not $Text -or -not $Text.Trim()) {
+        return [pscustomobject]@{ State = 'Empty'; Metadata = $null; CollectedAtUtc = $null; Findings = @() }
+    }
+
+    try {
+        $records = @($Text | ConvertFrom-Csv -ErrorAction Stop)
+    }
+    catch {
+        throw "the CSV could not be parsed ($($_.Exception.Message))"
+    }
+    if ($records.Count -eq 0) {
+        return [pscustomobject]@{ State = 'Empty'; Metadata = $null; CollectedAtUtc = $null; Findings = @() }
+    }
+
+    $expected = 'Entry,Issue,SuggestedEntry,CollectedAtUtc'
+    foreach ($record in $records) {
+        $names = @()
+        foreach ($property in $record.PSObject.Properties) {
+            $names += $property.Name
+        }
+        if (($names -join ',') -cne $expected) {
+            throw "the header is not $expected"
+        }
+        foreach ($property in $record.PSObject.Properties) {
+            if ($null -eq $property.Value) {
+                throw 'a record has fewer fields than the header'
+            }
+        }
+    }
+
+    $metadata = $records[0]
+    if ($metadata.Entry -ne '') {
+        throw 'the first record is not a metadata record (its Entry is not empty)'
+    }
+    if ($metadata.Issue -cne 'CollectionSucceeded' -and $metadata.Issue -cne 'CollectionFailed') {
+        throw 'the first record is not a metadata record (its Issue is not CollectionSucceeded or CollectionFailed)'
+    }
+    $collected = [System.DateTime]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::RoundtripKind
+    $parsed = [System.DateTime]::TryParseExact($metadata.CollectedAtUtc, 'o', [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$collected)
+    if (-not $parsed -or $collected.Kind -ne [System.DateTimeKind]::Utc) {
+        throw 'the metadata record has no valid UTC CollectedAtUtc'
+    }
+
+    $findings = @()
+    for ($index = 1; $index -lt $records.Count; $index++) {
+        $record = $records[$index]
+        if ($record.Issue -ceq 'CollectionSucceeded' -or $record.Issue -ceq 'CollectionFailed') {
+            throw 'a metadata record appears after the first record'
+        }
+        if ($record.CollectedAtUtc -ne '') {
+            throw 'a finding has a CollectedAtUtc value'
+        }
+        if ($record.Issue -eq '') {
+            throw 'a finding has no Issue'
+        }
+        $findings += $record
+    }
+
+    [pscustomobject]@{ State = 'Ok'; Metadata = $metadata; CollectedAtUtc = $collected; Findings = $findings }
+}
+
+function Get-MalformedPathRow {
+    <#
+    .SYNOPSIS
+        Reads the snapshot and returns its rows, or one handled error row.
+
+    .DESCRIPTION
+        Reads the artifact the Export-MalformedPathEntries package wrote under each candidate
+        Tanium Client directory and parses the first file that reads. Returns one row per
+        finding, nothing for a healthy snapshot, or exactly one error row for a missing, empty,
+        unreadable, future-dated, stale or CollectionFailed snapshot; the caller still exits 0
+        (R-21). See the script help for the row texts.
+
+    .PARAMETER NowUtc
+        The current time in UTC. Defaults to the clock; tests pass a fixed time.
+
+    .PARAMETER MaxAgeHours
+        The staleness limit in hours. Defaults to 26: a daily package schedule plus 2 hours.
+
+    .PARAMETER FutureToleranceMinutes
+        How many minutes ahead of now a timestamp may be. Defaults to 5.
+
+    .EXAMPLE
+        Get-MalformedPathRow
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param (
-        [AllowEmptyString()]
-        [string]$Value
+    param(
+        [System.DateTime]$NowUtc = [System.DateTime]::UtcNow,
+
+        [double]$MaxAgeHours = 26,
+
+        [double]$FutureToleranceMinutes = 5
     )
 
-    if ((($Value -split '"').Count - 1) % 2 -ne 0) {
-        return $Value.Split(';')
-    }
-    $segments = New-Object System.Collections.Generic.List[string]
-    $current = New-Object System.Text.StringBuilder
-    $inQuotes = $false
-    foreach ($char in $Value.ToCharArray()) {
-        if ($char -eq '"') {
-            $inQuotes = -not $inQuotes
-        }
-        if ($char -eq ';' -and -not $inQuotes) {
-            $segments.Add($current.ToString())
-            $null = $current.Clear()
-        } else {
-            $null = $current.Append($char)
-        }
-    }
-    $segments.Add($current.ToString())
+    $title = 'PATH results unavailable'
+    $rerun = 'run the Export-MalformedPathEntries package'
 
-    # Only a quoted span covering the whole entry keeps its semicolons. Two stray quotes
-    # (an even total) would otherwise glue every entry between them into one.
-    foreach ($segment in $segments) {
-        if ($segment.Contains(';') -and $segment -notmatch '^"[^"]*"$') {
-            $segment.Split(';')
-        } else {
-            $segment
+    $text = $null
+    $haveText = $false
+    $missing = $false
+    $unreadable = $null
+    $candidates = @(Get-MalformedPathClientCandidate)
+    foreach ($directory in $candidates) {
+        $artifact = [System.IO.Path]::Combine($directory, 'Tools', 'MalformedPathEntries', 'malformed-path-entries.csv')
+        # Read first and classify the failure rather than probing: a probe can answer "not
+        # found" for an access-denied path. Only a genuine not-found means it was not collected.
+        try {
+            $text = Read-MalformedPathArtifactText -Path $artifact
+            $haveText = $true
+            break
         }
+        catch {
+            # A .NET method call that throws is wrapped in MethodInvocationException; classify
+            # the underlying exception.
+            $reason = $_.Exception
+            if ($reason -is [System.Management.Automation.MethodInvocationException] -and $reason.InnerException) {
+                $reason = $reason.InnerException
+            }
+            if ($reason -is [System.IO.FileNotFoundException] -or $reason -is [System.IO.DirectoryNotFoundException]) {
+                $missing = $true
+            }
+            elseif (-not $unreadable) {
+                $unreadable = $reason.Message
+            }
+        }
+    }
+
+    if (-not $haveText) {
+        if ($unreadable) {
+            Format-PathSensorError -Title $title -Reason "PATH results could not be read: $unreadable; $rerun"
+        }
+        elseif ($missing) {
+            Format-PathSensorError -Title $title -Reason "PATH results have not been collected; $rerun"
+        }
+        else {
+            Format-PathSensorError -Title $title -Reason "PATH results could not be read: Tanium Client directory not found; $rerun"
+        }
+        return
+    }
+
+    try {
+        $snapshot = ConvertFrom-MalformedPathSnapshot -Text $text
+    }
+    catch {
+        Format-PathSensorError -Title $title -Reason "PATH results could not be read: $($_.Exception.Message); $rerun"
+        return
+    }
+    if ($snapshot.State -eq 'Empty') {
+        Format-PathSensorError -Title $title -Reason "PATH results file is empty; $rerun"
+        return
+    }
+
+    if (($snapshot.CollectedAtUtc - $NowUtc).TotalMinutes -gt $FutureToleranceMinutes) {
+        Format-PathSensorError -Title $title -Reason 'PATH results have a future timestamp; check the endpoint clock'
+        return
+    }
+    if (($NowUtc - $snapshot.CollectedAtUtc).TotalHours -gt $MaxAgeHours) {
+        $collectedText = $snapshot.CollectedAtUtc.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+        Format-PathSensorError -Title $title -Reason "PATH results are stale (collected $collectedText UTC, limit $MaxAgeHours hours); $rerun"
+        return
+    }
+    if ($snapshot.Metadata.Issue -ceq 'CollectionFailed') {
+        $failure = [string]$snapshot.Metadata.SuggestedEntry -replace '[\r\n|]+', ' '
+        if (-not $failure.Trim()) { $failure = 'unknown error' }
+        Format-PathSensorError -Title 'PATH could not be analyzed' -Reason "$failure; rerun the Export-MalformedPathEntries package"
+        return
+    }
+
+    foreach ($finding in $snapshot.Findings) {
+        Format-PathSensorRow -Entry $finding.Entry -Issue $finding.Issue -SuggestedEntry $finding.SuggestedEntry
     }
 }
 
-# An empty PATH is reported as an error with no entries, which would also read as healthy.
-try {
-    $entries = @(Get-MalformedPathEntry -ErrorAction Stop)
-} catch {
-    'PATH could not be analyzed|Sensor error|{0}' -f ($_.Exception.Message -replace '[\r\n|]+', ' ')
-    exit 0
-}
-$entries | ForEach-Object {
-    Format-PathSensorRow -Entry $_.Entry -Issue $_.Issue -SuggestedEntry $_.SuggestedEntry
-}
+Get-MalformedPathRow
 exit 0
