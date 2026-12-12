@@ -164,7 +164,14 @@ function Get-MalformedPathClientCandidate {
 
     $candidates = @()
     foreach ($view in 'Registry64', 'Registry32') {
-        $candidate = Get-TaniumClientPathFromView -View $view
+        try {
+            $candidate = Get-TaniumClientPathFromView -View $view
+        }
+        catch {
+            # A failing view must not stop the fallback to the other one; the reader reports a
+            # missing artifact when neither view yields a usable directory.
+            continue
+        }
         if (-not $candidate) { continue }
         $candidate = $candidate.Trim().Trim('"')
         if ($candidate -notmatch '^[A-Za-z]:\\') { continue }
@@ -275,6 +282,44 @@ function Format-PathSensorError {
     '{0}|Sensor error|{1}' -f $Title, ($Reason -replace '[\r\n|]+', ' ')
 }
 
+function Test-MalformedPathReparsePoint {
+    <#
+    .SYNOPSIS
+        True when any component of a path is a reparse point (a symlink or junction).
+
+    .DESCRIPTION
+        A fixed client drive does not stop a directory under it from being a symlink to a UNC
+        share; reading through it would perform network I/O and could block the sensor. Every
+        component is checked with File.GetAttributes before the caller reads the file. A missing
+        component is not a reparse point: the read reports it.
+
+    .PARAMETER Path
+        The artifact path.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    $current = $root
+    foreach ($part in ($full.Substring($root.Length) -split '[\\/]')) {
+        if (-not $part) { continue }
+        $current = [System.IO.Path]::Combine($current, $part)
+        try {
+            $attributes = [System.IO.File]::GetAttributes($current)
+        }
+        catch {
+            return $false
+        }
+        if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+    }
+    return $false
+}
+
 function Read-MalformedPathArtifactText {
     <#
     .SYNOPSIS
@@ -298,6 +343,9 @@ function Read-MalformedPathArtifactText {
         [string]$Path
     )
 
+    if (Test-MalformedPathReparsePoint -Path $Path) {
+        throw 'the artifact path contains a reparse point (a symlink or junction), which could reach a network share'
+    }
     [System.IO.File]::ReadAllText($Path)
 }
 

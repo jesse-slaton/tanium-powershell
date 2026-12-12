@@ -271,6 +271,12 @@ Describe 'Get-MalformedPathRow' {
             Get-TestRow | Should -Be @('C:\sixty-four|Non-existent directory|Delete')
         }
 
+        It 'reports unreadable when the artifact path contains a reparse point' {
+            Write-TestArtifact $script:clientDir (ConvertTo-MalformedPathSnapshotText -CollectedAtUtc $script:fresh)
+            Mock Test-MalformedPathReparsePoint { $true }
+            Get-TestRow | Should -Be @("${script:Prefix}PATH results could not be read: the artifact path contains a reparse point (a symlink or junction), which could reach a network share; $script:Rerun")
+        }
+
         It 'falls through to the next candidate when the first has no file' {
             Write-TestArtifact $script:dir32 (ConvertTo-MalformedPathSnapshotText -Finding @(New-TestFinding 'C:\thirty-two') -CollectedAtUtc $script:fresh)
             Get-TestRow | Should -Be @('C:\thirty-two|Non-existent directory|Delete')
@@ -308,6 +314,12 @@ Describe 'Get-MalformedPathClientCandidate' {
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { 'C:\Tanium64' }
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { 'C:\Tanium32' }
         @(Get-MalformedPathClientCandidate) | Should -Be @('C:\Tanium64', 'C:\Tanium32')
+    }
+
+    It 'falls back when one view throws, instead of failing the sensor' {
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { throw 'access denied' }
+        Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { 'C:\Tanium32' }
+        @(Get-MalformedPathClientCandidate) | Should -Be @('C:\Tanium32')
     }
 
     It 'falls back to the 32-bit view alone' {
