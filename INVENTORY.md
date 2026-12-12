@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (199 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (200 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,15 +33,16 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 |---|---|
-| keep | 179 |
+| keep | 180 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 199 |
+| total | 200 |
 
 No module-backed wrappers remain in powershell-utilities: #56 moved each one here with its module
-functions inlined, the malformed PATH sensor last (#156). The drive-health, shadow-storage and
-Office-version packages have landed.
+functions inlined, the malformed PATH sensor last (#156). The malformed PATH sensor is now a
+package and sensor pair (#183, R-30): the package does the slow directory checks and the sensor
+only reads its file. The drive-health, shadow-storage and Office-version packages have landed.
 
 ## Inventory
 
@@ -208,6 +209,7 @@ Office-version packages have landed.
 | `Packages/Security/Set-ClientAuthenticationCertstoJSON-Package.ps1` | collects client auth certificates and writes them to a JSON file | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found; output folder set by -VendorName or -OutputDir | retire |
 | `Packages/System/DisableSMBv3Compression.ps1` | sets the SMB server DisableCompression registry value | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | sets DisableCompression=0 which ENABLES compression; should be 1; none else | fix |
 | `Packages/System/EnableSMBv3Compression.ps1` | sets the SMB server DisableCompression registry value to enable compression | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
+| `Packages/System/Export-MalformedPathEntries-Package.ps1` | analyzes the process PATH for malformed entries (unbalanced quotes, a split drive root, blank or duplicate entries, missing directories, a quoted span holding several entries, an unexpanded %VAR%) and writes a timestamped CSV snapshot to the Tanium Client Tools\MalformedPathEntries\malformed-path-entries.csv for the paired Get-MalformedPathEntries sensor (R-30, #183); exits 1 on an unusable client directory, a failed publish or a failed analysis, and a failed analysis still publishes a CollectionFailed snapshot first | platform package | yes | Complete | inlined analyzer from powershell-utilities; each entry is a synchronous directory check, about 21 s per unreachable UNC entry, which is why it is a package; runs on 5.1 and 7.x | keep |
 | `Packages/System/Get-TaniumClientProcessLoadedModules-Package.ps1` | lists loaded modules for Tanium Client processes | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 32-bit powershell.exe relaunch (SysWOW64); calls undefined Test-Process/Get-ProcessBitness | keep |
 | `Packages/System/GetNETFrameworkVersionScript-Package.ps1` | generates a script that lists installed .NET Framework versions | platform package | yes | Complete | source URL pins the master branch (may be stale); else none found | keep |
 | `Packages/System/GetWindows10OSSKU-Package.ps1` | maps the OS SKU number to a friendly name via CIM | platform package | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
@@ -220,7 +222,7 @@ Office-version packages have landed.
 | `Sensors/General/Generate-RenamePlan-Sensor.ps1` | generates RENAME_PLAN.csv renaming proposals from INVENTORY.csv | sensor | yes | missing PARAMETER, EXAMPLE, NOTES | #Requires 5.1; one-time tooling; none else | retire |
 | `Sensors/Get-ComputerInfo.ps1` | reports the computer model (Lenovo-aware) | sensor | yes | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | 5.1-only Get-WmiObject; references undefined $system (should be $ComputerSystem); Write-Host | fix |
 | `Sensors/Get-DriveHealthStats2-Sensor.ps1` | reads the drive-health artifact written by the Export-DriveHealthStats2 package and returns its eight-column pipe-delimited rows unchanged; a missing, unreadable, stale, future-dated or malformed artifact returns one handled error row and exits 0 (R-21), and an empty artifact (the package found no SMART table) returns no rows; Windows-only | sensor | yes | Complete | none found | keep |
-| `Sensors/Get-MalformedPathEntries-Sensor.ps1` | reports malformed PATH entries: unbalanced quotes, a semicolon splitting a drive root from a relative entry, a blank or duplicate entry, a missing directory, a quoted span holding several entries, and a %VAR% that a REG_SZ PATH left unexpanded; one Entry\|Issue\|SuggestedEntry row each, and one handled error row with exit 0 when PATH cannot be analyzed; Windows-only | sensor | yes | Complete | runs on 5.1 and 7.x; each entry is a synchronous directory check, so an unreachable UNC entry measured about 21 s on the Windows 11 VM, over the 1000 ms budget (rule R-18) | keep |
+| `Sensors/Get-MalformedPathEntries-Sensor.ps1` | reads the snapshot written by the Export-MalformedPathEntries package and returns one Entry\|Issue\|SuggestedEntry row per finding; a missing, empty, unreadable, future-dated, stale or CollectionFailed snapshot returns one handled error row and exits 0 (R-21), and a healthy snapshot returns no rows; Windows-only | sensor | yes | Complete | reads one registry value and one file with no PATH read or existence probe; runs on 5.1 and 7.x | keep |
 | `Sensors/Get-NETFrameworkCryptoSettings-Sensor.ps1` | reports the .NET Framework SystemDefaultTlsVersions and SchUseStrongCrypto registry settings from the 64-bit registry view, one pipe-delimited line of eight True/False values | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeAddIns-Sensor.ps1` | lists Office add-ins from the registry, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
 | `Sensors/Get-OfficeCOMAddins-Sensor.ps1` | lists Office COM add-ins from the Click-to-Run platform hive, one pipe-delimited line each | sensor | yes | Complete | none found | keep |
