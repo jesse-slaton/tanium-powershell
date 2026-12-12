@@ -727,6 +727,11 @@ function Export-MalformedPathEntries {
                 # -ErrorAction Stop: a folder-create failure is exactly one error and exit 1.
                 $null = New-Item -Path $folder -ItemType Directory -ErrorAction Stop
             }
+            else {
+                # Declining this prompt declines the write: without the folder there is nothing to
+                # publish, so report success-by-decline instead of failing on the missing folder.
+                return 0
+            }
         }
 
         # R-06: Ignore keeps a sweep failure out of the package's own error reporting. Remove temp

@@ -300,6 +300,10 @@ Describe 'Get-MalformedPathRow' {
 }
 
 Describe 'Get-MalformedPathClientCandidate' {
+    BeforeEach {
+        Mock Get-MalformedPathDriveType { [System.IO.DriveType]::Fixed }
+    }
+
     It 'returns the 64-bit view first, then the 32-bit view' {
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { 'C:\Tanium64' }
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { 'C:\Tanium32' }
@@ -332,6 +336,23 @@ Describe 'Get-MalformedPathClientCandidate' {
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry64' } { 'C:\Old' }
         Mock Get-TaniumClientPathFromView -ParameterFilter { "$View" -eq 'Registry32' } { 'C:\New' }
         @(Get-MalformedPathClientCandidate).Count | Should -Be 2
+    }
+
+    It 'rejects a <Type> drive so the sensor never reads from it' -ForEach @(
+        @{ Type = 'Network' }
+        @{ Type = 'Removable' }
+        @{ Type = 'CDRom' }
+        @{ Type = 'NoRootDirectory' }
+    ) {
+        Mock Get-TaniumClientPathFromView { 'C:\Tanium' }
+        Mock Get-MalformedPathDriveType { [System.IO.DriveType]::$Type }
+        @(Get-MalformedPathClientCandidate).Count | Should -Be 0
+    }
+
+    It 'rejects a path whose drive type cannot be read' {
+        Mock Get-TaniumClientPathFromView { 'C:\Tanium' }
+        Mock Get-MalformedPathDriveType { $null }
+        @(Get-MalformedPathClientCandidate).Count | Should -Be 0
     }
 
     It 'returns one candidate when both views agree' {

@@ -168,9 +168,38 @@ function Get-MalformedPathClientCandidate {
         if (-not $candidate) { continue }
         $candidate = $candidate.Trim().Trim('"')
         if ($candidate -notmatch '^[A-Za-z]:\\') { continue }
+        # A mapped network drive reports Network without being contacted; a read from it could
+        # still block, so only a fixed local drive is a candidate.
+        if ((Get-MalformedPathDriveType -Path $candidate) -ne [System.IO.DriveType]::Fixed) { continue }
         if ($candidates -notcontains $candidate) { $candidates += $candidate }
     }
     $candidates
+}
+
+function Get-MalformedPathDriveType {
+    <#
+    .SYNOPSIS
+        Returns the drive type of a drive-rooted path, or nothing when it cannot be read.
+
+    .DESCRIPTION
+        Reads [System.IO.DriveInfo] for the path's root. This is local mount metadata, so a mapped
+        but unreachable network drive reports Network without being contacted; the caller then
+        refuses it, because reading an artifact from it could block the sensor (R-18).
+
+    .PARAMETER Path
+        A drive-rooted path such as a Tanium Client directory.
+    #>
+    [CmdletBinding()]
+    param ([string]$Path)
+
+    try {
+        $root = [System.IO.Path]::GetPathRoot($Path)
+        if ([string]::IsNullOrEmpty($root)) { return $null }
+        ([System.IO.DriveInfo]::new($root)).DriveType
+    }
+    catch {
+        return $null
+    }
 }
 
 function Format-PathSensorRow {
