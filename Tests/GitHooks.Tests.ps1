@@ -984,6 +984,21 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         }
     }
 
+    It 'does not bind a remote name as a PowerShell parameter or print the URL' {
+        # With common parameters enabled, a remote named -ErrorAction makes PowerShell convert the
+        # URL to an ActionPreference and print it, credentials included, before the hook runs.
+        $runner = Join-Path $TestDrive 'bindrunner.py'
+        Set-Content -LiteralPath $runner -Value 'import sys; sys.exit(0)' -Encoding ascii
+        $env:TANIUM_GATE_RUNNER = $runner
+        foreach ($remote in '-ErrorAction', '-OutVariable', '-Verbose', '-GitArguments') {
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook, $remote, 'https://user:secret@example.invalid/r.git') -InputText '' }
+            finally { Pop-Location }
+            $r.Text | Should -Not -Match 'secret'
+            $r.Code | Should -Be 0
+        }
+    }
+
     It 'removes the repository variables git exports before it starts the runner' {
         # GIT_DIR overrides git -C, so a leaked value would send the suite's throwaway-repository
         # commands to the real repository. Every value here points at the throwaway repository.

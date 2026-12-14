@@ -14,12 +14,9 @@
     the test suite's throwaway-repository commands to the real repository, so every variable listed by
     git rev-parse --local-env-vars is removed before the gate runner or the Pester suite starts.
 #>
-[CmdletBinding()]
-param (
-    # Collects whatever git passes, in any form, so an unusual remote name or URL cannot fail binding.
-    [Parameter(ValueFromRemainingArguments)]
-    [object[]]$GitArguments
-)
+# No [CmdletBinding()] and no parameters, on purpose: whatever git passes lands in $args unread. With
+# common parameters enabled, a remote named -ErrorAction would make PowerShell print the URL.
+param ()
 
 $ErrorActionPreference = 'Stop'
 
