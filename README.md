@@ -2,7 +2,7 @@
 
 ## Status
 
-Past the initial import. M2 (CI, linting and git hooks) is closed; M1 (repo hygiene and test
+Past the initial import. M2 (CI, linting, and git hooks) is closed; M1 (repo hygiene and test
 foundation) is in progress. Each milestone has an epic that lists its own work.
 
 ## Purpose
@@ -93,9 +93,9 @@ names the script. The shared helpers are in `Tests/TestHelpers.psm1`.
 
 ## Git hooks
 
-Optional hooks catch encoding, formatting and analyzer problems before CI does. Nothing is
-installed until you run, once per clone (needs PowerShell 7 and the pinned test dependencies
-from `Tests/Install-TestDependencies.ps1`):
+Optional hooks catch encoding, formatting, analyzer, spelling, Markdown, and grammar
+problems before CI does. Nothing is installed until you run, once per clone (needs PowerShell 7
+and the pinned test dependencies from `Tests/Install-TestDependencies.ps1`):
 
     pwsh -NoProfile -File Tools/Install-GitHooks.ps1
 
@@ -110,8 +110,41 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   `Invoke-Formatter` (the layout rules from `PSScriptAnalyzerSettings.psd1` when that file
   exists, otherwise the four layout rules: braces, whitespace, 4-space indentation) and
   PSScriptAnalyzer at Error severity. It takes about a second on a small commit and does
-  nothing when no PowerShell file is staged. On a formatting failure run
+  nothing (for the PowerShell checks) when no PowerShell file is staged. On a formatting failure run
   `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files.
+- **pre-commit text checks** run on every commit that stages text, including a docs-only one,
+  before the PowerShell early exit. They judge the staged content, and messages show repository
+  paths.
+  - `typos` checks spelling in all staged text files (`.typos.toml`). `markdownlint-cli2` checks
+    the structure of staged Markdown (`.markdownlint-cli2.jsonc`, line length off).
+  - Both skip with a printed notice when the tool is not installed, so a missing tool never
+    blocks a commit.
+    A `TYPOS_BIN` or `MARKDOWNLINT_CLI2_BIN` override that names a missing file blocks instead.
+    The versions are pinned in `.lint-tools.toml`, and the hook notes a local version that differs.
+    Install `typos` from <https://github.com/crate-ci/typos> and `markdownlint-cli2` with
+    `npm install --global markdownlint-cli2`.
+  - The hook exports only the root `.markdownlint-cli2.jsonc` and root `.gitignore`, so nested
+    Markdown configs and nested ignore files are not applied by the hook.
+  - A staged path that contains a newline cannot be passed to `typos` and blocks the commit.
+    A config file (`.typos.toml`, `.markdownlint-cli2.jsonc`) that is staged for deletion is
+    treated as absent, not read from the working tree.
+  - A renamed file counts as a new file, so its whole content is checked. Moving a file off the
+    temporary Markdown list in `.markdownlint-cli2.jsonc` makes it checked from then on.
+  - The grammar check runs `bin/prose_check.py` from a prose-tooling checkout (`PROSE_TOOLING_DIR`,
+    default `~/Developer/prose-tooling`, using its `.venv` Python) on staged Markdown. A missing
+    default checkout skips with a notice, but a `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` that
+    you set and that does not exist blocks. The validated server is passed to the client with
+    `--server`. Relative override paths (`TYPOS_BIN`, `MARKDOWNLINT_CLI2_BIN`, `PROSE_TOOLING_DIR`,
+    `PROSE_TOOLING_PYTHON`) are relative to the repository root, where Git runs the hook. Exit 1
+    blocks. Exit 2 means the client could not reach or start the local LanguageTool server, and
+    the hook blocks with the command to start it (`bin/prose-lint-server.sh start`). The client
+    may start, and on first use pull, the LanguageTool container. A missing checkout skips with a
+    notice.
+  - Content goes only to a local server. The effective `PROSE_LINT_SERVER` (default
+    `http://localhost:8081`) must be a loopback URL, or the hook blocks. The client runs with
+    proxy variables cleared.
+  - Some existing files are listed in the temporary sections
+    of `.typos.toml` and `.markdownlint-cli2.jsonc` until they are fixed (issue #193).
 - **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
   (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
   otherwise the Pester suite directly. It runs the full suite, so it takes longer.

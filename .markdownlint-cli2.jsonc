@@ -1,0 +1,34 @@
+// Markdown structure check (markdownlint-cli2). Structure only: the same file drives the
+// pre-commit hook; the tool version is pinned in .lint-tools.toml.
+//
+// MD013 (line length) is off for good: this repository writes long prose and table rows, and
+// wrapping them adds no structural value. Spelling and grammar are checked by other tools.
+{
+  "config": {
+    "default": true,
+    "MD013": false
+  },
+  // Skip files that are listed in .gitignore (build output, local scratch).
+  "gitignore": true,
+  // TEMPORARY (issue #193 part 2 removes this list and fixes each file). These files already
+  // had structure findings when the check was added; listing them keeps the check green while
+  // every other file, including any new one, is still checked in full.
+  "ignores": [
+    ".claude/context.md",
+    ".github/rulesets/README.md",
+    "Admin/README.md",
+    "Deploy-Packages/README.md",
+    "docs/MSIX-Package-Support.md",
+    "docs/Pipeline-Automation-Design.md",
+    "docs/TANIUM_CANDIDATES.md",
+    "docs/Tanium-Deploy-Package-Metadata-Specification.md",
+    "docs/TaniumDeployPackage-Module-Design.md",
+    "INVENTORY-FOLLOWUPS.md",
+    "Modules/TaniumDeployPackage/README.md",
+    "Packages/README.md",
+    "README.md",
+    "SECURITY.md",
+    "Sensors/README.md",
+    "STANDARDS.md"
+  ]
+}

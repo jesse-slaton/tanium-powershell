@@ -4,9 +4,12 @@
     PowerShell files. Installed via Tools/Install-GitHooks.ps1.
 
 .DESCRIPTION
-    Judges the staged (index) content, not the working tree. Exits 0 at once when no
-    .ps1/.psm1/.psd1 file is staged. Needs PowerShell 7 and the pinned PSScriptAnalyzer
-    (Tests/Install-TestDependencies.ps1); it never uses the network.
+    Judges the staged (index) content, not the working tree. The text checks (typos,
+    markdownlint-cli2, prose-tooling; see README.md) run first and skip with a notice when their
+    tool is absent. Then it exits 0 when no .ps1/.psm1/.psd1 file is staged; only PowerShell
+    files need PowerShell 7 and the pinned PSScriptAnalyzer (Tests/Install-TestDependencies.ps1).
+    The PowerShell checks never use the network; the grammar client may start (and on first use
+    pull) its local LanguageTool container.
 
 .PARAMETER Fix
     Rewrites the working-tree copy of each file whose formatting differs, then tells you to
@@ -24,8 +27,16 @@ try {
     $root = Get-HookRepoRoot
     Set-Location -LiteralPath $root
 
+    # Spelling, Markdown and grammar checks run on every commit that stages text, before the
+    # PowerShell early exit, so a docs-only commit is checked too. -Fix repairs formatting only.
+    $lintBlocked = $false
+    if (-not $Fix) { $lintBlocked = [bool](Invoke-StagedLintCheck -RepoRoot $root | Select-Object -Last 1) }
+
     $files = @(Get-StagedPowerShellFile)
-    if ($files.Count -eq 0) { exit 0 }
+    if ($files.Count -eq 0) {
+        if ($lintBlocked) { Write-HookError (Get-HookBypassText -Hook commit); exit 1 }
+        exit 0
+    }
 
     $helpers = Join-Path $root 'Tests/TestHelpers.psm1'
     if (-not (Test-Path -LiteralPath $helpers)) { throw "Missing $helpers (owns the encoding rule)." }
@@ -108,6 +119,8 @@ try {
             # Only offer -Fix when something is actually reformattable.
             Write-HookError 'Fix formatting:  pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix   (then git add the files)'
         }
+    }
+    if ($problems.Count -gt 0 -or $lintBlocked) {
         Write-HookError (Get-HookBypassText -Hook commit)
         exit 1
     }
