@@ -150,6 +150,9 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
 - **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
   (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
   otherwise the Pester suite directly. It runs the full suite, so it takes longer.
+  It ignores the remote name and URL that Git passes. Before the gate starts, it clears the
+  repository variables that Git can export (`git rev-parse --local-env-vars`), so the tests cannot
+  write to the real repository.
 
 Some files still differ from the layout rules until the analyzer settings work (issue #44)
 reformats them, so touching one fails pre-commit until you run `-Fix`.

@@ -7,8 +7,15 @@
     a gate-runner command on PATH. With none found it announces the fallback and runs the
     Pester gate (Tools/Invoke-PesterGate.ps1) plus actionlint when installed. The full Pester
     suite runs, so a push takes seconds to a minute; pre-commit is the fast hook.
+
+    Git passes the remote name and URL as two arguments, and the shim forwards them. They are
+    accepted and ignored; the hook does not print them, because a URL can carry credentials. Git
+    may also export repository variables (GIT_DIR and others), which override git -C and would send
+    the test suite's throwaway-repository commands to the real repository, so every variable listed by
+    git rev-parse --local-env-vars is removed before the gate runner or the Pester suite starts.
 #>
-[CmdletBinding()]
+# No [CmdletBinding()] and no parameters, on purpose: whatever git passes lands in $args unread. With
+# common parameters enabled, a remote named -ErrorAction would make PowerShell print the URL.
 param ()
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +30,19 @@ try {
     Import-Module -Name (Join-Path $PSScriptRoot 'GitHooks.psm1') -Force
     $root = Get-HookRepoRoot
     Set-Location -LiteralPath $root
+
+    # Fail closed: if the list cannot be read, running the suite could write to the real repository.
+    $envListOutput = & git rev-parse --local-env-vars 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "could not list the repository environment variables (git rev-parse --local-env-vars failed: $envListOutput); refusing to run the gate"
+    }
+    $localEnvVars = @($envListOutput | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    if ($localEnvVars.Count -eq 0) {
+        throw 'git rev-parse --local-env-vars listed nothing; refusing to run the gate'
+    }
+    # Remove-Item, not SetEnvironmentVariable($name, $null): PowerShell coerces that $null to an empty
+    # string, which leaves the variable set (and an empty GIT_DIR still breaks git).
+    foreach ($name in $localEnvVars) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
 
     $runner = $null
     if ($env:TANIUM_GATE_RUNNER) {

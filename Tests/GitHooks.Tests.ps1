@@ -951,6 +951,91 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         }
     }
 
+    It 'accepts the remote name and URL git passes, through the installed shim, and returns the runner exit code' {
+        # git runs the installed shim (not the .ps1) with two arguments, and the shim forwards them
+        # with "$@". The earlier tests call the script bare, which is how this was missed (issue #196).
+        # A missing sh is reported as a skip just below.
+        $sh = Get-Command -Name sh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $sh) { Set-ItResult -Skipped -Because 'sh is not on PATH; git for Windows ships one'; return }
+        (Install-Hooks $script:Repo).Code | Should -Be 0
+        $shim = Join-Path $script:Repo '.git/hooks/pre-push'
+        foreach ($code in 0, 1) {
+            $runner = Join-Path $TestDrive "shimrunner$code.py"
+            Set-Content -LiteralPath $runner -Value "import sys; sys.exit($code)" -Encoding ascii
+            $env:TANIUM_GATE_RUNNER = $runner
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command $sh.Source -Arguments @($shim, 'origin', 'https://user:secret@example.invalid/some repo.git') -InputText "refs/heads/main abc refs/heads/main def`n" }
+            finally { Pop-Location }
+            $r.Code | Should -Be $code
+            $r.Text | Should -Not -Match 'positional parameter'
+            $r.Text | Should -Not -Match 'secret'
+        }
+    }
+
+    It 'accepts odd or absent arguments when run directly' {
+        $runner = Join-Path $TestDrive 'oddrunner.py'
+        Set-Content -LiteralPath $runner -Value 'import sys; sys.exit(0)' -Encoding ascii
+        $env:TANIUM_GATE_RUNNER = $runner
+        foreach ($argSet in @(@(), @('--weird'), @('https://example.invalid/a b', '-x'), @('a', 'b', 'c'))) {
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments (@('-NoProfile', '-File', $script:PushHook) + $argSet) -InputText '' }
+            finally { Pop-Location }
+            $r.Code | Should -Be 0
+        }
+    }
+
+    It 'does not bind a remote name as a PowerShell parameter or print the URL' {
+        # With common parameters enabled, a remote named -ErrorAction makes PowerShell convert the
+        # URL to an ActionPreference and print it, credentials included, before the hook runs.
+        $runner = Join-Path $TestDrive 'bindrunner.py'
+        Set-Content -LiteralPath $runner -Value 'import sys; sys.exit(0)' -Encoding ascii
+        $env:TANIUM_GATE_RUNNER = $runner
+        foreach ($remote in '-ErrorAction', '-OutVariable', '-Verbose', '-GitArguments') {
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook, $remote, 'https://user:secret@example.invalid/r.git') -InputText '' }
+            finally { Pop-Location }
+            $r.Text | Should -Not -Match 'secret'
+            $r.Code | Should -Be 0
+        }
+    }
+
+    It 'removes the repository variables git exports before it starts the runner' {
+        # GIT_DIR overrides git -C, so a leaked value would send the suite's throwaway-repository
+        # commands to the real repository. Every value here points at the throwaway repository.
+        $record = Join-Path $TestDrive 'runner-env.txt'
+        $runner = Join-Path $TestDrive 'envrunner.py'
+        Set-Content -LiteralPath $runner -Encoding ascii -Value @"
+import os, sys
+with open(r'$record', 'w') as f:
+    f.write(','.join(sorted(k for k in os.environ if k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CONFIG_COUNT'))) + '|done')
+sys.exit(0)
+"@
+        $env:TANIUM_GATE_RUNNER = $runner
+        $names = 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CONFIG_COUNT'
+        $saved = @{}
+        foreach ($n in $names) { $saved[$n] = [System.Environment]::GetEnvironmentVariable($n) }
+        try {
+            $gitDir = Join-Path $script:Repo '.git'
+            $env:GIT_DIR = $gitDir
+            $env:GIT_WORK_TREE = $script:Repo
+            $env:GIT_INDEX_FILE = Join-Path $gitDir 'index'
+            $env:GIT_COMMON_DIR = $gitDir
+            $env:GIT_CONFIG_COUNT = '0'
+            Push-Location -LiteralPath $script:Repo
+            try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook, 'origin', 'url') -InputText '' }
+            finally { Pop-Location }
+        }
+        finally {
+            foreach ($n in $names) {
+                # The variable may already be absent; that is the state being restored.
+                if ($null -eq $saved[$n]) { Remove-Item -LiteralPath "Env:$n" -ErrorAction SilentlyContinue }
+                else { Set-Item -LiteralPath "Env:$n" -Value $saved[$n] }
+            }
+        }
+        $r.Code | Should -Be 0
+        [System.IO.File]::ReadAllText($record) | Should -Be '|done'
+    }
+
     It 'announces the fallback and runs the Pester gate when no runner is found' {
         [System.IO.File]::WriteAllText((Join-Path $script:Repo 'Tools/Invoke-PesterGate.ps1'), "Write-Output 'stub pester gate ran'; exit 0`n")
         Remove-Item Env:TANIUM_GATE_RUNNER -ErrorAction SilentlyContinue
