@@ -1,6 +1,7 @@
 # Pinned versions of the spelling and Markdown checkers. The pre-commit hook
-# (Tools/Hooks/GitHooks.psm1) prints a notice when a local tool differs from these.
-# (.github/workflows/test.yml fails when its download pins differ). Bump these together with the
-# checksums in that workflow.
+# (Tools/Hooks/GitHooks.psm1) prints a notice when a local tool differs from these, and the
+# text-check job in .github/workflows/test.yml fails when its own pins differ. To bump typos, also
+# change its version and checksum in that workflow. To bump markdownlint-cli2, also change
+# Tools/Lint/package.json and regenerate Tools/Lint/package-lock.json.
 typos = "1.53.0"
 markdownlint-cli2 = "0.18.1"

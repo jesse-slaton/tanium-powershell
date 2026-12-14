@@ -274,8 +274,8 @@ of support, with Windows Management Framework 5.1 installed where the OS predate
 it. In these standards, **in-box** means shipped with Windows or with Windows
 PowerShell 5.1 and present by default on every one of those versions.
 
-Checked by review (`#Requires -Version 5.1` presence is part of the header check in
-#45).
+Checked by review (`#Requires -Version 5.1` presence is part of the header check
+in #45).
 
 ### R-14 Runtime bitness
 
@@ -334,7 +334,7 @@ copy keeps the code 5.1-compatible and testable here while powershell-utilities
 moves to PowerShell 7 only. The cost is that a later fix there does not reach
 endpoints until it is ported by hand. The full analysis (options, deploy-by-path,
 versioning, 5.1 compatibility) is the decision comment on #55:
-https://github.com/jesse-slaton/tanium-powershell/issues/55#issuecomment-7296510543
+<https://github.com/jesse-slaton/tanium-powershell/issues/55#issuecomment-7296510543>
 
 Checked by review (the #68 build step and CI stale-copy failure are not yet landed).
 Reviewers check that each inlined copy from powershell-utilities carries the

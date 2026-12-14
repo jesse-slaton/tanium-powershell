@@ -22,7 +22,7 @@ STANDARDS.md R-22 to R-25. See [STANDARDS.md](../STANDARDS.md).
 
 ## Directory Structure
 
-```
+```text
 Packages/
 ├── ActiveDirectory/    # AD user/computer/group operations
 ├── FileSystem/         # File and directory operations

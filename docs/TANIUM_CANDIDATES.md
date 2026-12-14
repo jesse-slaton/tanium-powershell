@@ -5,6 +5,7 @@ Generated: 2025-10-14 10:46:50
 ## Overview
 
 This report identifies scripts suitable for Tanium deployment:
+
 - **Sensors**: Read-only data collection scripts
 - **Packages**: Scripts that modify system state
 - **Dual-Use**: Scripts useful for both Tanium and general sysadmin
@@ -528,4 +529,3 @@ These scripts have Tanium indicators but are also useful as general utilities.
 3. **Add Pipe Delimiters**: Consider modifying scripts to output pipe-delimited data for better Tanium integration
 4. **Standardize Output**: Create a standard output format for all Tanium sensors
 5. **Test in Lab**: Always test Tanium packages in a lab environment before production deployment
-

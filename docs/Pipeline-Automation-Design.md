@@ -1,17 +1,22 @@
 # Automation and Pipeline Support for Tanium Deploy Package Generation
 
 ## Summary
+
 Provide documentation, examples, and tooling to enable organizations to build automated pipelines for generating and maintaining Tanium Deploy packages from various sources (WinGet, Microsoft Update Catalog, etc.).
 
 ## Background
+
 Building on the work completed in:
+
 - **#7** - WinGet package generation (`Get-WinGetPackage.ps1`)
 - **#8** - Windows Update Catalog package generation (`Get-UpdateCatalogPackage.ps1`)
 
 Both scripts can generate Tanium Deploy packages, but currently require manual execution. Organizations need guidance and tooling to build environment-specific automation pipelines that respect their security constraints.
 
 ## Key Constraint: Environment-Specific Deployment
+
 **Tanium API ACLs** require pipeline runners to operate from:
+
 - Self-hosted runners within the corporate network
 - Internal CI/CD systems (Jenkins, Azure DevOps on-prem, GitLab self-hosted)
 - Scheduled tasks on internal servers with Tanium API access
@@ -22,9 +27,11 @@ Therefore, this issue focuses on **documentation and reusable tooling** rather t
 ## Proposed Documentation
 
 ### 1. Pipeline Architecture Guide
+
 **Location**: `docs/automation/pipeline-architecture.md`
 
 **Content**:
+
 - Overview of automation approaches (scheduled, on-demand, event-driven)
 - Network and security considerations for Tanium API integration
 - Self-hosted runner setup examples (GitHub Actions, Azure DevOps, Jenkins)
@@ -32,6 +39,7 @@ Therefore, this issue focuses on **documentation and reusable tooling** rather t
 - Storage and artifact management strategies
 
 ### 2. Configuration File Specification
+
 **Location**: `docs/automation/configuration-spec.md`
 
 **Content**:
@@ -93,11 +101,13 @@ settings:
 ```
 
 ### 3. Bulk Generation Script
+
 **Location**: `Admin/Pipeline/Invoke-BulkPackageGeneration.ps1`
 
 **Purpose**: Read configuration file and generate multiple packages
 
 **Features**:
+
 - Read YAML/JSON configuration
 - Parallel package generation with configurable concurrency
 - Error handling with retry logic
@@ -106,6 +116,7 @@ settings:
 - JSON output for pipeline consumption
 
 **Example Usage**:
+
 ```powershell
 # Generate all enabled packages
 .\Invoke-BulkPackageGeneration.ps1 -ConfigFile packages.yml
@@ -121,9 +132,11 @@ settings:
 ```
 
 ### 4. Pipeline Examples
+
 **Location**: `examples/pipelines/`
 
 **Content**:
+
 - `github-actions-self-hosted.yml` - GitHub Actions with self-hosted runner
 - `azure-devops-pipeline.yml` - Azure DevOps on-premises pipeline
 - `jenkins-pipeline.groovy` - Jenkins declarative pipeline
@@ -131,6 +144,7 @@ settings:
 - `docker-compose.yml` - Containerized pipeline example
 
 ### 5. Exit Code Reference
+
 **Location**: `docs/automation/exit-codes.md`
 
 **Content**:
@@ -147,9 +161,11 @@ Document all exit codes for automation:
 | 6 | User cancellation | Ctrl+C during operation |
 
 ### 6. Logging and Observability
+
 **Location**: `docs/automation/logging.md`
 
 **Content**:
+
 - Structured logging format (JSON, CSV)
 - Log rotation and retention
 - Integration with monitoring systems
@@ -159,11 +175,13 @@ Document all exit codes for automation:
 ## Proposed Tooling Enhancements
 
 ### Script Improvements (Already Completed)
+
 - [x] Proper exit codes (0 for success, non-zero for errors)
 - [x] Replace `return` with `exit` in error paths
 - [x] Explicit `exit 0` on success
 
 ### Additional Script Features (To Do)
+
 - [ ] JSON output mode for structured data
 - [ ] Quiet mode for CI/CD (suppress progress, only show errors)
 - [ ] Force mode to overwrite existing packages
@@ -171,6 +189,7 @@ Document all exit codes for automation:
 - [ ] Lock file support to prevent concurrent generation
 
 ### Bulk Generation Script Features
+
 - [ ] Configuration file validation
 - [ ] Parallel execution with configurable workers
 - [ ] Resume capability (skip completed packages)
@@ -179,13 +198,15 @@ Document all exit codes for automation:
 - [ ] Integration with version control (commit generated packages)
 
 ## Testing Requirements
+
 - [ ] Exit code validation tests
 - [ ] Configuration parsing tests
 - [ ] Bulk generation error handling tests
 - [ ] Pipeline example validation
 
 ## Documentation Structure
-```
+
+```text
 docs/
 ├── automation/
 │   ├── README.md
@@ -212,6 +233,7 @@ Admin/Pipeline/
 ```
 
 ## Success Criteria
+
 - [ ] Comprehensive documentation for building organization-specific pipelines
 - [ ] Working examples for common CI/CD platforms
 - [ ] Bulk generation script handles errors gracefully
@@ -220,19 +242,23 @@ Admin/Pipeline/
 - [ ] Organizations can adapt examples to their environment without code changes
 
 ## Related Issues
+
 - #7 - WinGet Package Generation
 - #8 - Windows Update Catalog Package Generation
 
 ## MSIX/AppX Package Dependencies
 
 ### Overview
+
 Microsoft Store (msstore) packages often have dependencies (e.g., Windows Notepad requires VCLibs, UI.Xaml frameworks). The package generation scripts support two modes for handling dependencies:
 
 ### All-in-One Mode (Default)
+
 **Behavior**: Single Tanium Deploy package with install/remove scripts that handle all dependencies.
 
 **Generated Structure**:
-```
+
+```text
 WindowsNotepad/
 └── 1.0.0/
     └── user/
@@ -245,6 +271,7 @@ WindowsNotepad/
 ```
 
 **Install Script Behavior**:
+
 - Idempotent: Checks if package already installed before proceeding
 - Installs dependencies first (if not already installed)
 - Installs main package
@@ -255,12 +282,14 @@ WindowsNotepad/
 ---
 
 ### Separate Dependencies Mode
+
 **Flag**: `-IncludeDependencies`
 
 **Behavior**: Creates separate Tanium Deploy packages for each dependency in `dependencies/` subdirectory.
 
 **Generated Structure**:
-```
+
+```text
 WindowsNotepad/
 └── 1.0.0/
     └── user/
@@ -286,6 +315,7 @@ WindowsNotepad/
 ```
 
 **Package Behavior**:
+
 - Main package install script does NOT install dependencies
 - Each dependency is a fully independent Tanium Deploy package with:
   - Own install/remove scripts
@@ -294,6 +324,7 @@ WindowsNotepad/
   - Product/Version/Scope directory structure
 
 **Use Case**:
+
 - Dependencies are shared across multiple applications
 - Organization wants fine-grained control over dependency deployment
 - Dependency versioning needs to be managed independently
@@ -312,6 +343,7 @@ When `-IncludeDependencies` is used, the automation pipeline **MUST**:
 5. **Handle Import Failures**: Fail main package import if dependencies fail to import
 
 **Example Pipeline Logic** (pseudocode):
+
 ```powershell
 # After generating packages with -IncludeDependencies
 $mainPackageDir = "WindowsNotepad/1.0.0/user"
@@ -345,6 +377,7 @@ Import-TaniumPackage -Path $mainPackageDir
 ```
 
 **Important Notes**:
+
 - Dependencies are imported as **separate Tanium packages**, not as part of the main package
 - Main package does NOT have a deployment dependency on these packages in Tanium (dependencies are for organization/tracking only)
 - If dependencies are required BEFORE main package, that must be handled by deployment orchestration (package chaining, deployment groups, etc.)
@@ -354,11 +387,13 @@ Import-TaniumPackage -Path $mainPackageDir
 ### Idempotency Considerations
 
 **All-in-One Scripts**:
+
 - Install script checks if main package already installed (via `Get-AppxPackage`)
 - If installed, exits 0 (success) without reinstalling
 - Dependencies are installed with error suppression (may already exist)
 
 **Separate Dependency Scripts**:
+
 - Each dependency install script is idempotent
 - Checks if dependency already installed before attempting installation
 - Safe to run multiple times
@@ -370,12 +405,14 @@ Import-TaniumPackage -Path $mainPackageDir
 **Detection Method**: AppX Package (not registry-based)
 
 **Format**:
-```
+
+```text
 installVerification: AppX Package "*PackageId*" >= "Version"
 updateDetection: AppX Package "*PackageId*" >= "Version"
 ```
 
 **Example**:
+
 ```json
 {
   "installVerification": "AppX Package \"*9MSMLRH6LZF3*\" >= \"1.0.0\"",
@@ -388,6 +425,7 @@ updateDetection: AppX Package "*PackageId*" >= "Version"
 ---
 
 ## Notes
+
 - This is **not** a one-size-fits-all CI/CD solution
 - Focus is on **tooling and documentation** for organizations to build their own pipelines
 - Must respect Tanium API ACL requirements (self-hosted runners, internal networks)

@@ -27,7 +27,7 @@ in #5.
 
 ## Structure
 
-```
+```text
 tanium-powershell/
   Admin/           # Administrative scripts, grouped by topic
   Sensors/         # Read-only data collection scripts
@@ -46,7 +46,6 @@ There is no `Archive/` folder. [ARCHIVED.md](./ARCHIVED.md) is the record, with 
 retired script (its former path, the last commit that contained it, and what replaces it or why
 it retired). Restore one with `git restore --source=<commit> -- <path>`, which recreates the parent
 directories.
-
 
 ## Prerequisites
 
@@ -97,7 +96,9 @@ Optional hooks catch encoding, formatting, analyzer, spelling, Markdown, and gra
 problems before CI does. Nothing is installed until you run, once per clone (needs PowerShell 7
 and the pinned test dependencies from `Tests/Install-TestDependencies.ps1`):
 
-    pwsh -NoProfile -File Tools/Install-GitHooks.ps1
+```powershell
+pwsh -NoProfile -File Tools/Install-GitHooks.ps1
+```
 
 The installer writes two small shims into the clone's hooks directory
 (`git rev-parse --git-common-dir`, so linked worktrees work). It never writes git
@@ -118,18 +119,20 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   - `typos` checks spelling in all staged text files (`.typos.toml`). `markdownlint-cli2` checks
     the structure of staged Markdown (`.markdownlint-cli2.jsonc`, line length off).
   - Both skip with a printed notice when the tool is not installed, so a missing tool never
-    blocks a commit.
+    blocks a commit. CI always runs them (job `text-check`), and so does the local gate
+    (`.gates.toml`, skipped there too when the tool is absent).
     A `TYPOS_BIN` or `MARKDOWNLINT_CLI2_BIN` override that names a missing file blocks instead.
-    The versions are pinned in `.lint-tools.toml`, and the hook notes a local version that differs.
+    CI pins the versions in `.lint-tools.toml` (typos by checksum, markdownlint-cli2 through the
+    committed `Tools/Lint/package-lock.json`), and the hook notes a local version that differs.
     Install `typos` from <https://github.com/crate-ci/typos> and `markdownlint-cli2` with
     `npm install --global markdownlint-cli2`.
   - The hook exports only the root `.markdownlint-cli2.jsonc` and root `.gitignore`, so nested
-    Markdown configs and nested ignore files are not applied by the hook.
+    Markdown configs and nested ignore files are not applied by the hook. CI and the gate run
+    markdownlint-cli2 over the whole tree, so they do apply them.
   - A staged path that contains a newline cannot be passed to `typos` and blocks the commit.
     A config file (`.typos.toml`, `.markdownlint-cli2.jsonc`) that is staged for deletion is
     treated as absent, not read from the working tree.
-  - A renamed file counts as a new file, so its whole content is checked. Moving a file off the
-    temporary Markdown list in `.markdownlint-cli2.jsonc` makes it checked from then on.
+  - A renamed file counts as a new file, so its whole content is checked.
   - The grammar check runs `bin/prose_check.py` from a prose-tooling checkout (`PROSE_TOOLING_DIR`,
     default `~/Developer/prose-tooling`, using its `.venv` Python) on staged Markdown. A missing
     default checkout skips with a notice, but a `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` that
@@ -143,8 +146,7 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   - Content goes only to a local server. The effective `PROSE_LINT_SERVER` (default
     `http://localhost:8081`) must be a loopback URL, or the hook blocks. The client runs with
     proxy variables cleared.
-  - Some existing files are listed in the temporary sections
-    of `.typos.toml` and `.markdownlint-cli2.jsonc` until they are fixed (issue #193).
+  - The grammar check is not run in CI or the gate; it needs a local LanguageTool server.
 - **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
   (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
   otherwise the Pester suite directly. It runs the full suite, so it takes longer.
@@ -198,4 +200,3 @@ call: an automated agent must fix the failure instead.
 
 Every open item is an issue under a milestone epic, listed in the table above. The roadmap, and
 why the milestones are ordered this way, is in #5.
-

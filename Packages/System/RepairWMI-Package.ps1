@@ -37,7 +37,7 @@ function IsNumeric ($Value) {
 }
 #endregion isNumeric function
 
-#region Get-OrdinalNumer function
+#region Get-OrdinalNumber function
 Function Get-OrdinalNumber {
     Param(
         [Parameter(Mandatory = $true)]
@@ -53,7 +53,7 @@ Function Get-OrdinalNumber {
     }
     Write-Output "$Num$Suffix"
 }
-#endregion Get-OrdinalNumer function
+#endregion Get-OrdinalNumber function
 
 #region Stop-ServiceWithTimeout function
 #Function to stop a service with a specified timeout window.  Can optionally kill the process ID.
@@ -375,7 +375,7 @@ If (!($SCVNExists)) {
 else {
     [INT]$SuccessCountValue = (Get-ItemProperty -Path $StateKey -Name $SuccessCountValueName -ErrorAction SilentlyContinue).$($SuccessCountValueName)
     If (IsNumeric($SuccessCountValue) -eq $true) {
-        Write-Host "$(Get-OrdinalNumber $SuccessCountValue) succesful attempt at repairing WMI."
+        Write-Host "$(Get-OrdinalNumber $SuccessCountValue) successful attempt at repairing WMI."
         Set-ItemProperty -Path $StateKey -Name $SuccessCountValueName -Value $SuccessCountValue -ErrorAction SilentlyContinue
     }
     Else {
