@@ -9,10 +9,10 @@
     suite runs, so a push takes seconds to a minute; pre-commit is the fast hook.
 
     Git passes the remote name and URL as two arguments, and the shim forwards them. They are
-    accepted and ignored (never printed: a URL can carry credentials). Git may also export
-    repository variables (GIT_DIR and others), which override git -C and would send the test
-    suite's throwaway-repository commands to the real repository, so every variable listed by
-    git rev-parse --local-env-vars is removed before anything else runs.
+    accepted and ignored; the hook does not print them, because a URL can carry credentials. Git
+    may also export repository variables (GIT_DIR and others), which override git -C and would send
+    the test suite's throwaway-repository commands to the real repository, so every variable listed by
+    git rev-parse --local-env-vars is removed before the gate runner or the Pester suite starts.
 #>
 [CmdletBinding()]
 param (

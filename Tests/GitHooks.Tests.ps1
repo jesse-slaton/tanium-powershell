@@ -992,11 +992,11 @@ Describe 'pre-push hook' -Skip:(-not $script:HasPython) {
         Set-Content -LiteralPath $runner -Encoding ascii -Value @"
 import os, sys
 with open(r'$record', 'w') as f:
-    f.write(','.join(sorted(k for k in os.environ if k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'))) + '|done')
+    f.write(','.join(sorted(k for k in os.environ if k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CONFIG_COUNT'))) + '|done')
 sys.exit(0)
 "@
         $env:TANIUM_GATE_RUNNER = $runner
-        $names = 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'
+        $names = 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CONFIG_COUNT'
         $saved = @{}
         foreach ($n in $names) { $saved[$n] = [System.Environment]::GetEnvironmentVariable($n) }
         try {
@@ -1004,6 +1004,8 @@ sys.exit(0)
             $env:GIT_DIR = $gitDir
             $env:GIT_WORK_TREE = $script:Repo
             $env:GIT_INDEX_FILE = Join-Path $gitDir 'index'
+            $env:GIT_COMMON_DIR = $gitDir
+            $env:GIT_CONFIG_COUNT = '0'
             Push-Location -LiteralPath $script:Repo
             try { $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $script:PushHook, 'origin', 'url') -InputText '' }
             finally { Pop-Location }
