@@ -208,6 +208,7 @@ Write-Output "MSI log: $logPath"
 ## Template Files
 
 See `Templates/` subdirectory for reusable templates:
+
 - **MSI-Deploy-Template.ps1** - Complete MSI deployment with idempotency
 - **New-MSIDeployScript.ps1** - Script generator using MSI module
 
