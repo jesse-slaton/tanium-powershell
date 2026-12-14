@@ -145,7 +145,7 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
     proxy variables cleared.
   - Some existing files are listed in the temporary sections
     of `.typos.toml` and `.markdownlint-cli2.jsonc` until they are fixed (issue #193).
-- **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
+- **pre-push** accepts the remote name and URL Git passes (ignored, never printed), clears the repository variables Git exports (`git rev-parse --local-env-vars`) so the tests cannot write to the real repository, and runs the local gate (`.gates.toml`) through the gate-runner when one is found
   (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
   otherwise the Pester suite directly. It runs the full suite, so it takes longer.
 
