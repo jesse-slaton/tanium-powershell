@@ -135,7 +135,7 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
     default checkout skips with a notice, but a `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` that
     you set and that does not exist blocks. The validated server is passed to the client with
     `--server`. Relative override paths (`TYPOS_BIN`, `MARKDOWNLINT_CLI2_BIN`, `PROSE_TOOLING_DIR`,
-    `PROSE_TOOLING_PYTHON`) are relative to the directory you run `git commit` from. Exit 1
+    `PROSE_TOOLING_PYTHON`) are relative to the repository root, where Git runs the hook. Exit 1
     blocks. Exit 2 means the client could not reach or start the local LanguageTool server, and
     the hook blocks with the command to start it (`bin/prose-lint-server.sh start`). The client
     may start, and on first use pull, the LanguageTool container. A missing checkout skips with a
