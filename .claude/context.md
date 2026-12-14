@@ -6,7 +6,7 @@ PowerShell sensors (read-only data collection) and packages (state-changing depl
 
 ## Current State
 
-- **Status**: Past the initial import; M2 (CI, linting and git hooks) is closed, M1 (repo hygiene and test foundation) is in progress
+- **Status**: Past the initial import; M2 (CI, linting, and git hooks) is closed, M1 (repo hygiene and test foundation) is in progress
 - **Active branch**: `main`; each change is a short-lived branch and a pull request against it
 - **Created**: 2025-10-14 from monolithic script collection reorganization
 

@@ -132,8 +132,7 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   - A staged path that contains a newline cannot be passed to `typos` and blocks the commit.
     A config file (`.typos.toml`, `.markdownlint-cli2.jsonc`) that is staged for deletion is
     treated as absent, not read from the working tree.
-  - A renamed file counts as a new file, so its whole content is checked. Moving a file off the
-    temporary Markdown list in `.markdownlint-cli2.jsonc` makes it checked from then on.
+  - A renamed file counts as a new file, so its whole content is checked.
   - The grammar check runs `bin/prose_check.py` from a prose-tooling checkout (`PROSE_TOOLING_DIR`,
     default `~/Developer/prose-tooling`, using its `.venv` Python) on staged Markdown. A missing
     default checkout skips with a notice, but a `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` that
@@ -148,8 +147,6 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
     `http://localhost:8081`) must be a loopback URL, or the hook blocks. The client runs with
     proxy variables cleared.
   - The grammar check is not run in CI or the gate; it needs a local LanguageTool server.
-  - Some existing files are listed in the temporary sections
-    of `.typos.toml` and `.markdownlint-cli2.jsonc` until they are fixed (issue #193).
 - **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found
   (`$env:TANIUM_GATE_RUNNER`, `~/.claude/scripts/gate-runner.py`, or `gate-runner` on PATH),
   otherwise the Pester suite directly. It runs the full suite, so it takes longer.
