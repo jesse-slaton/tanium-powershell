@@ -1,0 +1,64 @@
+# Spelling check (typos). The pre-commit hook uses this file; the
+# tool version is pinned in .lint-tools.toml. Every permanent entry carries a one-line reason:
+# list only a token that is valid where it appears, never a real misspelling.
+#
+# extend-words is case-insensitive and global (listing ACI would also hide "aci" everywhere), so
+# valid tokens use the case-sensitive extend-identifiers table or a narrow extend-ignore-re.
+
+[files]
+# Hidden files and folders (.github, .claude) are checked too, so a whole-tree run agrees with
+# the hook, which is handed explicit paths. Only git's own folder is skipped.
+ignore-hidden = false
+extend-exclude = [".git/"]
+
+[default]
+extend-ignore-re = [
+    # SDDL trustee alias for the built-in Administrators group (security descriptor strings).
+    ";;;BA\\)",
+    # PowerShell escapes `n and `r followed by text, so "`nnot" reads as newline + "not".
+    "`nnot-a-rule",
+    "`r`nd,e",
+    # Test fixtures that build "caf" + U+00E9 on purpose (non-ASCII input).
+    "'caf'",
+    "caf\\$\\(\\[char\\]",
+    # A regex fragment for the word "second" in a duration pattern.
+    "\\(\\?:ond\\)",
+    # The ordinal suffix 'nd' (2nd) returned by Get-OrdinalNumber.
+    "'nd'",
+    # Deliberately bad example file name in the naming rules.
+    "get_installed_softwares",
+    # EDID/PNP manufacturer codes in a lookup table (three-letter vendor IDs, not words).
+    "\"ACI\" =",
+    "\"CMO\" =",
+    # PowerShell operator names: -ccontains, and the Ine comparison operator in the pattern rules.
+    "-ccontains",
+    "'Ine'",
+    # Structured Exception Handling, a Windows PE DLL-characteristic flag name.
+    "IMAGE_DLLCHARACTERISTICS_NO_SEH\\b",
+    "does not use SEH\\.",
+    # Verbatim winnt.h comment wording; both spellings are accepted variants.
+    "Section is not cachable",
+    "Section is writeable",
+    # Registry value name that machines already hold; renaming it would orphan the stored count.
+    "WmiRepairSucessCount",
+
+    # TEMPORARY (issue #193 part 2 removes the rest of this list, then fixes each spelling).
+    # Real misspellings that predate the check. Each pattern is the exact surrounding text of its
+    # one occurrence, so the same misspelling anywhere else, and every other misspelling, is still
+    # caught. Check what reads an output string before renaming it.
+    "Line nunbers stripped",
+    "being consistant",
+    "Get-OrdinalNumer function",
+    "\\) succesful attempt",
+    "Deploy Datbase file",
+    "\\$NotficationXmlString",
+    "the notificaton process",
+    "comma seperated values",
+    "for the passwrod because",
+]
+
+[default.extend-identifiers]
+# Verbatim Windows SDK constant name (winnt.h spells it this way).
+IMAGE_FILE_AGGRESIVE_WS_TRIM = "IMAGE_FILE_AGGRESIVE_WS_TRIM"
+# SMART attribute name exactly as smartctl prints it (test fixture of its output).
+Reported_Uncorrect = "Reported_Uncorrect"

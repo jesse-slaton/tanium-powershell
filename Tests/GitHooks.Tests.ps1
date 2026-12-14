@@ -36,6 +36,14 @@ BeforeAll {
     $script:SavedEnv = @{
         GIT_CONFIG_GLOBAL = $env:GIT_CONFIG_GLOBAL
         GIT_CONFIG_NOSYSTEM = $env:GIT_CONFIG_NOSYSTEM
+        TYPOS_BIN = $env:TYPOS_BIN
+        MARKDOWNLINT_CLI2_BIN = $env:MARKDOWNLINT_CLI2_BIN
+        PROSE_TOOLING_DIR = $env:PROSE_TOOLING_DIR
+        PROSE_TOOLING_PYTHON = $env:PROSE_TOOLING_PYTHON
+        STUB_PROSE_EXIT = $env:STUB_PROSE_EXIT
+        TANIUM_HOOK_NO_PATH_LOOKUP = $env:TANIUM_HOOK_NO_PATH_LOOKUP
+        PROSE_LINT_SERVER = $env:PROSE_LINT_SERVER
+        HTTP_PROXY = $env:HTTP_PROXY
     }
     $script:GlobalConfig = Join-Path $TestDrive 'global.gitconfig'
     Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
@@ -43,6 +51,66 @@ BeforeAll {
     $env:GIT_CONFIG_NOSYSTEM = '1'
 
     $script:RepoCounter = 0
+
+    # Stand-ins for typos, markdownlint-cli2 and the prose-tooling Python, so the tests run the same
+    # on CI runners that have none of them. They are PowerShell scripts: the hook runs them with the
+    # call operator, which works for a .ps1 on Windows and macOS alike. The stub typos flags the
+    # word 'MISSPELLED' in each file named by --file-list; the stub markdownlint flags a line reading
+    # 'BROKEN-MD' in any .md file under the current directory; the stub Python exits with
+    # $env:STUB_PROSE_EXIT (default 0) and records its arguments beside itself.
+    $script:StubDir = Join-Path $TestDrive 'stubs'
+    [void](New-Item -ItemType Directory -Path $script:StubDir)
+    [System.IO.File]::WriteAllText((Join-Path $script:StubDir 'typos.ps1'), @'
+if ($args -contains '--version') { 'typos-cli 1.53.0'; exit 0 }
+$list = $args[[array]::IndexOf($args, '--file-list') + 1]
+[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-args.txt'), ($args -join '|'))
+[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-list.txt'), [System.IO.File]::ReadAllText($list))
+$cfg = Join-Path (Get-Location).Path '.typos.toml'
+if (Test-Path -LiteralPath $cfg) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-config.txt'), [System.IO.File]::ReadAllText($cfg)) }
+$bad = $false
+foreach ($f in [System.IO.File]::ReadAllLines($list)) {
+    if ($f -and ([System.IO.File]::ReadAllText((Join-Path (Get-Location).Path $f)) -match 'MISSPELLED')) { "${f}:1:1: error: MISSPELLED flagged"; $bad = $true }
+}
+if ($bad) { exit 2 }
+exit 0
+'@)
+    [System.IO.File]::WriteAllText((Join-Path $script:StubDir 'markdownlint.ps1'), @'
+if ($args -contains '--version') { 'markdownlint-cli2 v0.18.1 (markdownlint v0.38.0)'; exit 0 }
+$bad = $false
+foreach ($f in Get-ChildItem -Path . -Recurse -Filter '*.md' -File) {
+    if ((Get-Content -LiteralPath $f.FullName -Raw) -match '(?m)^BROKEN-MD') { ($f.FullName.Substring((Get-Location).Path.Length + 1) -replace '\\', '/') + ':1 MD000/stub broken markdown'; $bad = $true }
+}
+if ($bad) { exit 1 }
+exit 0
+'@)
+    [System.IO.File]::WriteAllText((Join-Path $script:StubDir 'python.ps1'), @'
+[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'prose-args.txt'), ($args -join '|'))
+[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'prose-env.txt'), (('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'NO_PROXY') | ForEach-Object { "$_=" + [System.Environment]::GetEnvironmentVariable($_) }) -join '|')
+'prose stub output'
+if ($env:STUB_PROSE_EXIT) { exit ([int]$env:STUB_PROSE_EXIT) }
+exit 0
+'@)
+    $script:FakeProse = Join-Path $TestDrive 'prose-tooling'
+    [void](New-Item -ItemType Directory -Path (Join-Path $script:FakeProse 'bin'))
+    [System.IO.File]::WriteAllText((Join-Path $script:FakeProse 'bin/prose_check.py'), "# stub client`n")
+
+    function script:Use-StubTools {
+        # Points the hook at the stubs (all three present). Individual tests then remove one.
+        $env:TYPOS_BIN = Join-Path $script:StubDir 'typos.ps1'
+        $env:MARKDOWNLINT_CLI2_BIN = Join-Path $script:StubDir 'markdownlint.ps1'
+        $env:PROSE_TOOLING_DIR = $script:FakeProse
+        $env:PROSE_TOOLING_PYTHON = Join-Path $script:StubDir 'python.ps1'
+        $env:STUB_PROSE_EXIT = $null
+        foreach ($f in 'prose-args.txt', 'prose-env.txt', 'typos-args.txt', 'typos-list.txt', 'typos-config.txt') {
+            if (Test-Path -LiteralPath (Join-Path $script:StubDir $f)) { Remove-Item -LiteralPath (Join-Path $script:StubDir $f) }
+        }
+    }
+    # Default for every test: nothing real is ever reached. All three checks are absent.
+    $env:TANIUM_HOOK_NO_PATH_LOOKUP = '1'
+    $env:TYPOS_BIN = $null
+    $env:MARKDOWNLINT_CLI2_BIN = $null
+    $env:PROSE_TOOLING_DIR = Join-Path $TestDrive 'no-such-prose-tooling'
+    $env:PROSE_TOOLING_PYTHON = $null
 
     function script:ConvertTo-CleanText {
         # Windows PowerShell 5.1 turns native stderr into error records when the caller's
@@ -402,6 +470,332 @@ Describe 'pre-commit hook' {
         $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
         $r.Code | Should -Not -Be 0
         $r.Text | Should -Match 'PSScriptAnalyzer 0\.0\.1 is not installed'
+    }
+}
+
+Describe 'pre-commit spelling, Markdown and grammar checks' {
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        (Install-Hooks $script:Repo).Code | Should -Be 0
+        Use-StubTools
+    }
+    AfterEach {
+        # Back to "nothing is installed" so a later Describe never reaches a stub.
+        $env:TYPOS_BIN = $null
+        $env:MARKDOWNLINT_CLI2_BIN = $null
+        $env:PROSE_TOOLING_DIR = Join-Path $TestDrive 'no-such-prose-tooling'
+        $env:PROSE_TOOLING_PYTHON = $null
+        $env:STUB_PROSE_EXIT = $null
+        $env:PROSE_LINT_SERVER = $null
+        $env:HTTP_PROXY = $null
+    }
+
+    It 'runs all three checks on a docs-only commit and passes a clean one' {
+        Write-RepoFile $script:Repo 'docs/guide.md' (ConvertTo-Bytes "# Guide`n`nA clean paragraph.`n")
+        [void](Invoke-Git $script:Repo @('add', 'docs/guide.md'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'docs')).Code | Should -Be 0
+        # The grammar stub ran and was given the staged Markdown path.
+        $argsFile = Join-Path $script:StubDir 'prose-args.txt'
+        Test-Path -LiteralPath $argsFile | Should -BeTrue
+        [System.IO.File]::ReadAllText($argsFile) | Should -Match 'prose_check\.py\|--lang\|en-US\|--\|docs/guide\.md$'
+    }
+
+    It 'blocks a misspelling in a docs-only commit and names the real repository path' {
+        Write-RepoFile $script:Repo 'docs/guide.md' (ConvertTo-Bytes "# Guide`n`nPlease MISSPELLED it.`n")
+        [void](Invoke-Git $script:Repo @('add', 'docs/guide.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'docs')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'typos found spelling problems'
+        $r.Text | Should -Match 'docs/guide\.md:1:1'
+        $r.Text | Should -Match 'Bypass once'
+    }
+
+    It 'checks staged text that is not Markdown or PowerShell' {
+        Write-RepoFile $script:Repo 'notes/todo.txt' (ConvertTo-Bytes "MISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', 'notes/todo.txt'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'txt')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'notes/todo\.txt:1:1'
+    }
+
+    It 'blocks a misspelling that rides along with a PowerShell file' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes "# MISSPELLED`n$($script:GoodFormat)")
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'ps')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'Foo\.ps1:1:1'
+    }
+
+    It 'blocks broken Markdown' {
+        Write-RepoFile $script:Repo 'docs/guide.md' (ConvertTo-Bytes "# Guide`n`nBROKEN-MD`n")
+        [void](Invoke-Git $script:Repo @('add', 'docs/guide.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'docs')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'markdownlint-cli2 found structure problems'
+        $r.Text | Should -Match 'docs/guide\.md:1'
+    }
+
+    It 'judges the staged content, not the working copy' {
+        # Clean staged, misspelled working copy: passes.
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nMISSPELLED`nBROKEN-MD`n")
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'staged is clean')).Code | Should -Be 0
+
+        # Misspelled staged, repaired working copy: blocks.
+        Write-RepoFile $script:Repo 'b.md' (ConvertTo-Bytes "# B`n`nMISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', 'b.md'))
+        Write-RepoFile $script:Repo 'b.md' (ConvertTo-Bytes "# B`n`nclean`n")
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'staged is bad')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'b\.md:1:1'
+    }
+
+    It 'handles a path with spaces and non-ASCII characters' {
+        $name = "my docs/caf$([char]0xE9) notes.md"
+        Write-RepoFile $script:Repo $name (ConvertTo-Bytes "# Notes`n`nMISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', $name))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'unicode path')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match ([regex]::Escape($name) + ':1:1')
+    }
+
+    It 'skips a missing typos with a visible notice and does not fail' {
+        $env:TYPOS_BIN = $null
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nMISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'no typos')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'typos not found; its check is skipped here'
+    }
+
+    It 'skips a missing markdownlint-cli2 with a visible notice and does not fail' {
+        $env:MARKDOWNLINT_CLI2_BIN = $null
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nBROKEN-MD`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'no mdl')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'markdownlint-cli2 not found; its check is skipped here'
+    }
+
+    It 'prints a notice when a local tool differs from the pinned version' {
+        [System.IO.File]::WriteAllText((Join-Path $script:Repo '.lint-tools.toml'), "typos = `"9.9.9`"`nmarkdownlint-cli2 = `"0.18.1`"`n")
+        [void](Invoke-Git $script:Repo @('add', '.lint-tools.toml'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'pin')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'typos 1\.53\.0 is installed but .lint-tools.toml pins 9\.9\.9'
+    }
+
+    It 'skips the grammar check with a notice when prose-tooling is not installed' {
+        $env:PROSE_TOOLING_DIR = Join-Path $TestDrive 'no-such-prose-tooling'
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'no prose')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'prose-tooling not found'
+    }
+
+    It 'blocks when the grammar check exits 1' {
+        $env:STUB_PROSE_EXIT = '1'
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'grammar')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'prose stub output'
+        $r.Text | Should -Match 'prose-lint blocked the commit'
+    }
+
+    It 'blocks with the start command when the grammar server is unreachable (exit 2)' {
+        $env:STUB_PROSE_EXIT = '2'
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'grammar')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'could not be reached or started'
+        $r.Text | Should -Match 'prose-lint-server\.sh'
+    }
+
+    It 'passes and prints the advisories when the grammar check exits 0' {
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'advisory')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'prose stub output'
+    }
+
+    It 'refuses a non-local PROSE_LINT_SERVER instead of sending content off the machine' {
+        $saved = $env:PROSE_LINT_SERVER
+        $env:PROSE_LINT_SERVER = 'http://lt.example.invalid:8081'
+        try {
+            Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+            [void](Invoke-Git $script:Repo @('add', 'a.md'))
+            $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'remote server')
+            $r.Code | Should -Not -Be 0
+            $r.Text | Should -Match 'not a local server'
+            Test-Path -LiteralPath (Join-Path $script:StubDir 'prose-args.txt') | Should -BeFalse
+        }
+        finally {
+            $env:PROSE_LINT_SERVER = $saved
+        }
+    }
+
+    It 'clears proxy variables for the grammar client only and exempts loopback' {
+        $env:HTTP_PROXY = 'http://127.0.0.1:9'
+        $savedHttps = $env:HTTPS_PROXY
+        $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+        try {
+            Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+            [void](Invoke-Git $script:Repo @('add', 'a.md'))
+            (Invoke-Git $script:Repo @('commit', '-q', '-m', 'proxy')).Code | Should -Be 0
+            $seen = [System.IO.File]::ReadAllText((Join-Path $script:StubDir 'prose-env.txt'))
+            # Case-sensitive: the lowercase http_proxy is a different variable on macOS and Linux.
+            $seen | Should -MatchExactly '^HTTP_PROXY=\|HTTPS_PROXY=\|ALL_PROXY=\|http_proxy=\|NO_PROXY=localhost'
+            $seen | Should -Match 'NO_PROXY=localhost,127\.0\.0\.1,::1'
+        }
+        finally { $env:HTTP_PROXY = $null; $env:HTTPS_PROXY = $savedHttps }
+    }
+
+    It 'refuses an unparsable PROSE_LINT_SERVER' {
+        $env:PROSE_LINT_SERVER = 'not a url'
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'bad url')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'not a valid http\(s\) URL'
+    }
+
+    It 'blocks when a TYPOS_BIN or MARKDOWNLINT_CLI2_BIN override names a missing file' {
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        $env:TYPOS_BIN = Join-Path $TestDrive 'no-such-typos'
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'bad override')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'typos cannot run: TYPOS_BIN is set'
+        Use-StubTools
+        $env:MARKDOWNLINT_CLI2_BIN = Join-Path $TestDrive 'no-such-markdownlint'
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'bad override')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'markdownlint-cli2 cannot run: MARKDOWNLINT_CLI2_BIN is set'
+    }
+
+    It 'reads a staged blob by id, so a name that looks like a revision is checked' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'a colon is not allowed in a Windows file name'; return }
+        Write-RepoFile $script:Repo '0:x.md' (ConvertTo-Bytes "# X`n`nMISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', '0:x.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'odd name')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match '0:x\.md:1:1'
+    }
+
+    It 'spell-checks UTF-16 text that has a byte order mark' {
+        $bytes = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes("# U`n`nMISSPELLED`n")
+        Write-RepoFile $script:Repo 'u16.md' $bytes
+        [void](Invoke-Git $script:Repo @('add', 'u16.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'utf16')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'u16\.md:1:1'
+    }
+
+    It 'checks a symlink that was replaced by a regular file' {
+        # Commit a symlink entry (mode 120000) whose target blob is written from a file.
+        Write-RepoFile $script:Repo 'target.txt' (ConvertTo-Bytes "somewhere`n")
+        $sha = (Invoke-Git $script:Repo @('hash-object', '-w', 'target.txt')).Text.Trim()
+        Remove-Item -LiteralPath (Join-Path $script:Repo 'target.txt')
+        [void](Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "120000,$sha,link.md"))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'symlink')).Code | Should -Be 0
+        Write-RepoFile $script:Repo 'link.md' (ConvertTo-Bytes "# L`n`nMISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', 'link.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'now a file')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'link\.md:1:1'
+    }
+
+    It 'skips symlinks, submodules and binary files, and passes --force-exclude' {
+        Write-RepoFile $script:Repo 'real.md' (ConvertTo-Bytes "# R`n`nclean`n")
+        Write-RepoFile $script:Repo 'blob.txt' (ConvertTo-Bytes "MISSPELLED`n")
+        $sha = (Invoke-Git $script:Repo @('hash-object', '-w', 'blob.txt')).Text.Trim()
+        Remove-Item -LiteralPath (Join-Path $script:Repo 'blob.txt')
+        [void](Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "120000,$sha,sym.md"))
+        [void](Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "160000,$sha,sub"))
+        Write-RepoFile $script:Repo 'bin.dat' ([byte[]]@(0, 1, 2) + [System.Text.Encoding]::ASCII.GetBytes('MISSPELLED'))
+        [void](Invoke-Git $script:Repo @('add', 'real.md', 'bin.dat'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'skips')
+        $r.Code | Should -Be 0
+        $list = [System.IO.File]::ReadAllText((Join-Path $script:StubDir 'typos-list.txt'))
+        $list | Should -Match 'real\.md'
+        $list | Should -Not -Match 'sym\.md'
+        $list | Should -Not -Match 'bin\.dat'
+        $list | Should -Not -Match 'sub'
+        [System.IO.File]::ReadAllText((Join-Path $script:StubDir 'typos-args.txt')) | Should -Match '--force-exclude'
+    }
+
+    It 'takes the configuration from the index, not the working tree' {
+        # The config is tracked from an earlier commit; only its working copy changes.
+        Write-RepoFile $script:Repo '.typos.toml' (ConvertTo-Bytes "# COMMITTED-CONFIG`n")
+        [void](Invoke-Git $script:Repo @('add', '.typos.toml'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'config')).Code | Should -Be 0
+        Write-RepoFile $script:Repo '.typos.toml' (ConvertTo-Bytes "# WORKING-CONFIG`n")
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'doc')).Code | Should -Be 0
+        $seen = [System.IO.File]::ReadAllText((Join-Path $script:StubDir 'typos-config.txt'))
+        $seen | Should -Match 'COMMITTED-CONFIG'
+        $seen | Should -Not -Match 'WORKING-CONFIG'
+    }
+
+    It '-Fix never runs the text checks and never stages' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "MISSPELLED`n")
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1', 'a.md'))
+        $before = (Invoke-Git $script:Repo @('diff', '--cached', '--name-status')).Text
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 0
+        $fix.Text | Should -Not -Match 'typos'
+        (Invoke-Git $script:Repo @('diff', '--cached', '--name-status')).Text | Should -Be $before
+    }
+}
+
+Describe 'Invoke-HookTool environment handling' {
+    BeforeAll {
+        Import-Module -Name (Join-Path $script:SourceRoot 'Tools/Hooks/GitHooks.psm1') -Force
+        function script:New-EnvTable {
+            # Case-sensitive on purpose: a plain hashtable would merge HTTP_PROXY and http_proxy.
+            $t = New-Object System.Collections.Specialized.OrderedDictionary
+            foreach ($k in $args) { $t.Add($k, $null) }
+            , $t
+        }
+    }
+    AfterAll { Remove-Module -Name GitHooks -Force -ErrorAction Stop }
+
+    It 'clears both cases of a variable for the child and restores both afterwards' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'the two cases are one variable on Windows'; return }
+        $saved = @{ U = [Environment]::GetEnvironmentVariable('HTTP_PROXY'); L = [Environment]::GetEnvironmentVariable('http_proxy') }
+        [Environment]::SetEnvironmentVariable('HTTP_PROXY', 'upper-value')
+        [Environment]::SetEnvironmentVariable('http_proxy', 'lower-value')
+        try {
+            $table = New-EnvTable 'HTTP_PROXY' 'http_proxy'
+            $probe = '"U=[" + [Environment]::GetEnvironmentVariable("HTTP_PROXY") + "] L=[" + [Environment]::GetEnvironmentVariable("http_proxy") + "]"'
+            $r = Invoke-HookTool -Exe 'pwsh' -Arguments @('-NoProfile', '-Command', $probe) -WorkingDirectory $TestDrive -Env $table
+            $r.Text | Should -Be 'U=[] L=[]'
+            [Environment]::GetEnvironmentVariable('HTTP_PROXY') | Should -Be 'upper-value'
+            [Environment]::GetEnvironmentVariable('http_proxy') | Should -Be 'lower-value'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('HTTP_PROXY', $saved.U)
+            [Environment]::SetEnvironmentVariable('http_proxy', $saved.L)
+        }
+    }
+
+    It 'restores what it already changed when setting a later variable fails' {
+        [Environment]::SetEnvironmentVariable('TANIUM_HOOK_ENVTEST', 'before')
+        try {
+            $table = New-Object System.Collections.Specialized.OrderedDictionary
+            $table.Add('TANIUM_HOOK_ENVTEST', 'changed')
+            $table.Add('BAD=NAME', 'x')
+            { Invoke-HookTool -Exe 'pwsh' -Arguments @('-NoProfile', '-Command', '1') -WorkingDirectory $TestDrive -Env $table } | Should -Throw
+            [Environment]::GetEnvironmentVariable('TANIUM_HOOK_ENVTEST') | Should -Be 'before'
+        }
+        finally { [Environment]::SetEnvironmentVariable('TANIUM_HOOK_ENVTEST', $null) }
     }
 }
 
