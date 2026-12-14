@@ -53,6 +53,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 ### Top-Level Fields
 
 #### `vendor`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** The software vendor/publisher name
@@ -60,6 +61,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Use consistent vendor naming across all packages
 
 #### `productName`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** The product name without version information
@@ -67,6 +69,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Keep concise but descriptive. Remove KB numbers or version strings from the name.
 
 #### `productVersion`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** The version or update identifier for the package
@@ -74,6 +77,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Use vendor's official version format
 
 #### `architecture`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** Target processor architecture
@@ -81,6 +85,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Use lowercase for consistency
 
 #### `diskSpaceMB`
+
 - **Type:** Number (integer)
 - **Required:** Yes
 - **Description:** Minimum free disk space required in megabytes
@@ -88,6 +93,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Calculate as 3x the package size to account for extraction, temporary files, and installation. This provides adequate space for most installers.
 
 #### `memoryMB`
+
 - **Type:** Number (integer)
 - **Required:** Yes
 - **Description:** Minimum available memory required in megabytes
@@ -95,6 +101,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Use 512 MB as default for most packages unless specific requirements exist
 
 #### `downloadUrl`
+
 - **Type:** String (URL)
 - **Required:** No (but recommended)
 - **Description:** Original download URL for the package source file
@@ -103,6 +110,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Best Practice:** Include the full, direct download URL
 
 #### `sha256`
+
 - **Type:** String (hexadecimal)
 - **Required:** No (but strongly recommended)
 - **Description:** SHA-256 hash of the primary package file for integrity verification
@@ -111,6 +119,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 - **Format:** 64-character lowercase hexadecimal string
 
 #### `additionalDetails`
+
 - **Type:** String (URL)
 - **Required:** No
 - **Description:** URL to vendor documentation, release notes, or support article
@@ -123,6 +132,7 @@ Tanium Deploy package metadata is stored as JSON and provides configuration for 
 Defines how the package is installed.
 
 #### `installOperation.command`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** Command line to execute for installation
@@ -134,6 +144,7 @@ Defines how the package is installed.
   - For PowerShell scripts, always include `-ExecutionPolicy Bypass`
 
 #### `installOperation.timeout`
+
 - **Type:** Number (integer)
 - **Required:** Yes
 - **Description:** Maximum execution time in seconds before timing out
@@ -145,6 +156,7 @@ Defines how the package is installed.
   - Add buffer for slow systems
 
 #### `installOperation.successCodes`
+
 - **Type:** Array of Numbers
 - **Required:** Yes
 - **Description:** Exit codes that indicate successful installation
@@ -161,6 +173,7 @@ Defines how the package is installed.
 Defines how the package is removed/uninstalled.
 
 #### `removeOperation.command`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** Command line to execute for removal
@@ -168,6 +181,7 @@ Defines how the package is removed/uninstalled.
 - **Best Practice:** Follow same guidelines as installOperation.command
 
 #### `removeOperation.timeout`
+
 - **Type:** Number (integer)
 - **Required:** Yes
 - **Description:** Maximum execution time in seconds for removal
@@ -175,6 +189,7 @@ Defines how the package is removed/uninstalled.
 - **Best Practice:** Uninstalls typically faster than installs, use 1/2 to 2/3 of install timeout (1800 seconds / 30 minutes is common for cumulative updates)
 
 #### `removeOperation.successCodes`
+
 - **Type:** Array of Numbers
 - **Required:** Yes
 - **Description:** Exit codes indicating successful removal
@@ -190,6 +205,7 @@ Defines how the package is removed/uninstalled.
 Specifies operating system requirements based on registry values. This is preferred over Tanium's "Restrict Operating Systems" feature.
 
 #### `osRequirements.editionId`
+
 - **Type:** String or null
 - **Required:** No
 - **Description:** Required Windows edition ID from registry
@@ -198,6 +214,7 @@ Specifies operating system requirements based on registry values. This is prefer
 - **Best Practice:** Use null unless specific edition required
 
 #### `osRequirements.productName`
+
 - **Type:** String or null
 - **Required:** No
 - **Description:** Required Windows product name
@@ -206,6 +223,7 @@ Specifies operating system requirements based on registry values. This is prefer
 - **Best Practice:** Use null unless specific OS version required
 
 #### `osRequirements.build`
+
 - **Type:** String or null
 - **Required:** No
 - **Description:** Required minimum OS build number
@@ -218,6 +236,7 @@ Specifies operating system requirements based on registry values. This is prefer
 Defines how the package appears in Tanium Deploy's self-service interface.
 
 #### `selfService.name`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** Display name shown to end users
@@ -229,6 +248,7 @@ Defines how the package appears in Tanium Deploy's self-service interface.
   - Use abbreviations when needed: Win10, Win11, WinSvr2022
 
 #### `selfService.icon`
+
 - **Type:** String or null
 - **Required:** No
 - **Description:** Path or identifier for package icon
@@ -238,6 +258,7 @@ Defines how the package appears in Tanium Deploy's self-service interface.
 ### installRequirements
 
 #### `installRequirements`
+
 - **Type:** String
 - **Required:** Yes
 - **Description:** WQL-like expression that determines if installation should proceed
@@ -255,6 +276,7 @@ Defines how the package appears in Tanium Deploy's self-service interface.
 ### installVerification
 
 #### `installVerification`
+
 - **Type:** String (WQL query)
 - **Required:** Yes
 - **Description:** WQL query to verify successful installation
@@ -272,6 +294,7 @@ Defines how the package appears in Tanium Deploy's self-service interface.
 ### updateDetection
 
 #### `updateDetection`
+
 - **Type:** String or null
 - **Required:** No
 - **Description:** Logic for detecting if an update is available
@@ -399,4 +422,4 @@ Defines how the package appears in Tanium Deploy's self-service interface.
 
 **License:** MIT
 **Maintained By:** Jesse Slaton
-**Repository:** https://github.com/jesse-slaton/tanium-powershell
+**Repository:** <https://github.com/jesse-slaton/tanium-powershell>

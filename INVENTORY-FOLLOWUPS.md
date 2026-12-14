@@ -102,7 +102,6 @@ test stub, and records the removal in `ARCHIVED.md`.
   `INVENTORY-FOLLOWUPS.md`, which keep the record on purpose.
 - The Pester suite still passes after the moves and removals.
 
-
 ## Fix parts (inventory)
 
 The three scripts whose Decision is `fix`. Behavior tests for these files belong to #62 after each fix
@@ -561,7 +560,6 @@ destination repository.
   `.PARAMETER` for every parameter).
 - The #48 help-grade check passes for each script, and the Pester suite still passes.
 
-
 ## Test parts (epic #62, milestone M7)
 
 Survivors that stay in this repository (Decision `keep` or `fix`). Every one is listed here: most
@@ -1012,7 +1010,6 @@ script is handled by the move part and gets its tests in the destination reposit
   without changing the machine the tests run on.
 - Tests follow the `Tests/Unit` and `Tests/TestHelpers.psm1` conventions.
 - The full Pester suite passes, including the new tests.
-
 
 ## M4 flags: archived-baseline references (issue #30)
 

@@ -11,7 +11,7 @@ function Get-TaniumClientDeployDbFile {
     catch {
         $TaniumClientDeployDirectory = Get-TaniumClientDeployDirectory
         if (Test-Path "$TaniumClientDeployDirectory\data\software-management.db") {
-            Write-Verbose "Found Tanium Client Deploy Datbase file."
+            Write-Verbose "Found Tanium Client Deploy Database file."
             $global:TaniumClientDeployDbFile = "$TaniumClientDeployDirectory\data\software-management.db"
             $TaniumClientDeployDbFile
         }

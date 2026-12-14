@@ -7,6 +7,7 @@ The WinGet package generator (`Get-WinGetPackage.ps1`) includes full support for
 ## Features
 
 ### Automatic Version Detection
+
 - Extracts version directly from MSIX bundle manifest (AppxBundleManifest.xml)
 - No longer relies on filename parsing
 - Works for `.msix`, `.msixbundle`, `.appx`, `.appxbundle` files
@@ -17,12 +18,14 @@ The WinGet package generator (`Get-WinGetPackage.ps1`) includes full support for
 Two modes supported:
 
 #### All-in-One Mode (Default without `-IncludeDependencies`)
+
 - Single Tanium package containing main app + all dependencies
 - Install script installs dependencies automatically before main package
 - Idempotent: Checks if already installed before reinstalling
 - Simplest deployment option
 
 #### Separate Dependencies Mode (`-IncludeDependencies`)
+
 - Main package does **NOT** install dependencies
 - Each dependency becomes a separate Tanium Deploy package
 - Structure: `dependencies/ProductName/Version/Scope/`
@@ -30,20 +33,24 @@ Two modes supported:
 - Allows shared dependencies across multiple applications
 
 ### Architecture Filtering
+
 - Filters dependencies by `-Architecture` parameter (e.g., `x64`)
 - Keeps only **newest version** of each dependency
 - Supports Universal architecture (works for all platforms)
 - Reduces dependency count (e.g., 19 raw dependencies → 5 filtered)
 
 ### Scope-Aware Installation
+
 - **User scope**: Uses `Add-AppxPackage`
 - **Machine scope**: Uses `Add-AppxProvisionedPackage`
 - Automatic scope detection from WinGet manifest
 - User prompt when multiple scopes available
 
 ### Proper Tanium Detection
+
 Uses AppX Package detection format (not registry):
-```
+
+```text
 AppX Package "*PackageId*" >= "Version"
 ```
 
@@ -52,12 +59,14 @@ Reference: [Tanium Deploy Attributes](https://help.tanium.com/bundle/ug_deploy_c
 ## Usage Examples
 
 ### Basic MSIX Package (All-in-One)
+
 ```powershell
 .\Get-WinGetPackage.ps1 -PackageId "9MSMLRH6LZF3" -Architecture x64 -DownloadInstallers
 ```
 
 **Result**:
-```
+
+```text
 Windows Notepad/
 └── 11.2507.26.0/
     └── machine/
@@ -68,12 +77,14 @@ Windows Notepad/
 ```
 
 ### Separate Dependencies Mode
+
 ```powershell
 .\Get-WinGetPackage.ps1 -PackageId "9MSMLRH6LZF3" -Architecture x64 -DownloadInstallers -IncludeDependencies
 ```
 
 **Result**:
-```
+
+```text
 Windows Notepad/
 └── 11.2507.26.0/
     └── machine/
@@ -102,16 +113,19 @@ Windows Notepad/
 Located in `Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1`
 
 **Supported File Types**:
+
 - `.msix`, `.msixbundle`, `.appx`, `.appxbundle`: Extracts from AppxManifest.xml inside ZIP
 - `.msi`: Uses [MSI module](https://www.powershellgallery.com/packages/MSI) from PSGallery
 
 **MSIX Extraction Process**:
+
 1. Opens MSIX file as ZIP archive
 2. Locates `AppxManifest.xml` or `AppxMetadata/AppxBundleManifest.xml`
 3. Parses XML to extract `Identity.Version` attribute
 4. Returns version string (e.g., "11.2507.26.0")
 
 **MSI Extraction** (requires the `MSI` module; see the install note below):
+
 ```powershell
 Import-Module MSI
 $props = Get-MSIProperty -LiteralPath $InstallerPath
@@ -133,6 +147,7 @@ When using `-IncludeDependencies`, your pipeline must:
 4. **Skip** dependencies that already exist (avoid duplicates)
 
 **Example Pipeline Logic**:
+
 ```powershell
 $mainPackageDir = "Windows Notepad/11.2507.26.0/machine"
 $depsDir = Join-Path $mainPackageDir "dependencies"
@@ -201,6 +216,7 @@ Move-Item -Path "Windows Notepad/Unknown/machine" `
 - **PowerShell 5.1+**: Core functionality
 - **WinGet CLI**: Package download and manifest parsing
 - **MSI Module** (optional): For MSI version extraction
+
   ```powershell
   Install-Module MSI -Scope CurrentUser
   ```
@@ -208,16 +224,19 @@ Move-Item -Path "Windows Notepad/Unknown/machine" `
 ## Troubleshooting
 
 ### "Version Unknown" in output
+
 - Ensure MSIX bundle was downloaded (`-DownloadInstallers`)
 - Check that `Get-InstallerVersion` function is loaded
 - Verify MSIX file is valid (not corrupted)
 
 ### Dependencies not filtered
+
 - Specify `-Architecture` parameter (e.g., `x64`)
 - Check dependency filenames match expected pattern
 - Review verbose output for parsing errors
 
 ### Directory not renamed
+
 - Check that version was successfully extracted
 - Verify no file locks on directory
 - Review verbose output for Move-Item errors

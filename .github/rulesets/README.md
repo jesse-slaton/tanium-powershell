@@ -36,7 +36,7 @@ check "Expected" and the PR unmergeable. Likewise, renaming a required job requi
 
 ## Apply
 
-```
+```bash
 gh api --method POST repos/jesse-slaton/tanium-powershell/rulesets --input .github/rulesets/main.json
 ```
 
@@ -44,13 +44,13 @@ Squash-only merging is enforced by the `allowed_merge_methods` parameter of the 
 rule, so a merge commit or a rebase merge cannot land on `main`. The repository-wide merge
 settings are a separate, optional belt-and-braces change; this ruleset does not depend on them:
 
-```
+```bash
 gh api --method PATCH repos/jesse-slaton/tanium-powershell -F allow_squash_merge=true -F allow_merge_commit=false -F allow_rebase_merge=false
 ```
 
 ## Verify
 
-```
+```bash
 gh api repos/jesse-slaton/tanium-powershell/rulesets
 gh api repos/jesse-slaton/tanium-powershell/rulesets/<id>
 ```
@@ -62,6 +62,6 @@ Check `enforcement` is `active`, and that a direct push to `main` is rejected.
 Edit `main.json` in a PR, then, after merge, apply it to the existing ruleset (get `<id>` from the
 list command above):
 
-```
+```bash
 gh api --method PUT repos/jesse-slaton/tanium-powershell/rulesets/<id> --input .github/rulesets/main.json
 ```
