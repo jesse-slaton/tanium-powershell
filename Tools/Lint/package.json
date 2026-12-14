@@ -4,6 +4,6 @@
   "private": true,
   "description": "Pinned Markdown linter for CI. The version must equal markdownlint-cli2 in .lint-tools.toml.",
   "devDependencies": {
-    "markdownlint-cli2": "0.18.1"
+    "markdownlint-cli2": "0.24.2"
   }
 }
