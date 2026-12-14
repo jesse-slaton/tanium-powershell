@@ -82,6 +82,7 @@ These scripts are designed for Tanium, an enterprise endpoint management platfor
 **Purpose**: Collect system information and return to Tanium console
 
 **Security Concerns**:
+
 - **Information Disclosure**: May expose sensitive system data, credentials, or PII
 - **Performance Impact**: Resource-intensive sensors can affect endpoint performance
 - **Data Leakage**: Sensor output stored in Tanium database
@@ -94,6 +95,7 @@ These scripts are designed for Tanium, an enterprise endpoint management platfor
 **Purpose**: Deploy software, modify configurations, remediate issues
 
 **Security Concerns**:
+
 - **Arbitrary Code Execution**: Malicious packages can execute any code with SYSTEM privileges
 - **Privilege Escalation**: Package vulnerabilities can be exploited for privilege escalation
 - **Persistence**: Packages can create backdoors, scheduled tasks, or services

@@ -1,0 +1,9 @@
+{
+  "name": "tanium-powershell-lint-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned Markdown linter for CI. The version must equal markdownlint-cli2 in .lint-tools.toml.",
+  "devDependencies": {
+    "markdownlint-cli2": "0.18.1"
+  }
+}

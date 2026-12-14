@@ -65,7 +65,7 @@ function Get-NoMailWarning {
 Write ""
 Write-Host -ForegroundColor GREEN "Service Now Ticket Generator"
 Write ""
-Write-Host -ForegroundColor Yellow "     The format of the feed csv file should be comma seperated values..."
+Write-Host -ForegroundColor Yellow "     The format of the feed csv file should be comma separated values..."
 Write-Host "          Client Name, Machine Name, UserName, Location"
 Write ""
 Write-Host -ForegroundColor Yellow  "     For Example:"
@@ -167,7 +167,7 @@ function New-Credential{
             # Build the current domain
             $currentDomain = 'LDAP://{0}' -f $credential.GetNetworkCredential().Domain
 
-            # Get the user\password. The GetNetworkCredential only works for the passwrod because the current user
+            # Get the user\password. The GetNetworkCredential only works for the password because the current user
             # is the one who entered it.  Shouldn't be accessible to anything\one else.
             $Script:userName = $credential.GetNetworkCredential().UserName
 

@@ -59,7 +59,7 @@ See [DOCUMENTATION_STANDARDS.md](../DOCUMENTATION_STANDARDS.md) for complete gui
 
 ## Directory Structure
 
-```
+```text
 Admin/
 ├── ActiveDirectory/    # AD-related operations (see Issue #11 for review)
 ├── FileSystem/         # File system operations for Tanium

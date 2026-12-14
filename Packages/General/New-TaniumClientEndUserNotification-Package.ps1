@@ -65,7 +65,7 @@ function New-TaniumClientEndUserNotification {
     # begin main
     if (Test-InteractiveLogonUser) {
         Write-Verbose 'Found interactive logon user explorer process(es). Continuing.'
-        $NotficationXmlString = @"
+        $NotificationXmlString = @"
 <Notification id="999">
     <allowPostpone>false</allowPostpone>
     <postponeDurationInMinutes>1440</postponeDurationInMinutes>
@@ -98,7 +98,7 @@ function New-TaniumClientEndUserNotification {
             }
             else {
                 Write-Verbose "Notification ID $NotificationId does not exist. Creating notification file."
-                [xml]$NotificationXml = $NotficationXmlString
+                [xml]$NotificationXml = $NotificationXmlString
                 $NotificationXml.Notification.title = $Title
                 $NotificationXml.Notification.id = $NotificationId
                 $NotificationXml.Notification.Body = $Body
@@ -130,7 +130,7 @@ function New-TaniumClientEndUserNotification {
                     Write-Verbose "Running as $CurrentUser. Attempting to run notification as current user."
                     & "$ClientUIPath\$ClientUIExe"  --xml-path "$NotificationXmlFile" --write-status "$ClientUIPath\$ClientUIStatusFile" $UI
                 }
-                Write-Verbose "Checking to see if the notificaton process is still running before proceeding."
+                Write-Verbose "Checking to see if the notification process is still running before proceeding."
                 $EunPid = Get-TaniumClientEndUserNotificationProcessPid -NotificationId $NotificationId
                 if ($EunPid) {
                     Write-Verbose "Found PID $EunPid for notification. Waiting for the process to exit."

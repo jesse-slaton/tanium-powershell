@@ -9,7 +9,8 @@
 #
 # A character-check job rejects emoji and search-hostile characters in tracked files (#64). An
 # identifier-check job fails on a host, email domain, UNC path, workstation path or IP address
-# outside the public-vendor / reserved-name allowlist (#26).
+# outside the public-vendor / reserved-name allowlist (#26). A text-check job runs typos
+# (spelling) and markdownlint-cli2 (Markdown structure) over the whole tree (#193).
 #
 # The analyzer job reports findings but never fails the build; turning its rules on is M3's
 # job (#16 tracks coverage). Coverage is not collected here, and there is no help-coverage or
@@ -194,6 +195,60 @@ jobs:
 
       - name: Check tracked files for identifiers outside the allowlist
         run: ./Tools/Test-TrackedIdentifiers.ps1
+
+  # Spelling (typos) and Markdown structure (markdownlint-cli2) over every tracked file, with the
+  # same configs (.typos.toml, .markdownlint-cli2.jsonc) and the same versions (.lint-tools.toml)
+  # as the pre-commit hook (#193). The grammar check is local only: it needs a LanguageTool
+  # server. It is not a required check yet (.github/rulesets/main.json); it has no paths filter, so
+  # it always reports and can become one. The job reads only the repository, so the token needs
+  # contents: read and nothing more.
+  #
+  # typos is a downloaded binary checked against a SHA-256 taken from the release asset.
+  # markdownlint-cli2 and all of its dependencies come from the committed Tools/Lint
+  # package-lock.json (integrity hashes), installed with npm ci and no install scripts.
+  text-check:
+    name: Text check (spelling, Markdown structure)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned typos and markdownlint-cli2
+        env:
+          TYPOS_VERSION: 1.53.0
+          TYPOS_SHA256: e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681
+        run: |
+          set -euo pipefail
+          # The hook and CI must agree on versions: .lint-tools.toml is the one place they live.
+          pinned() { sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" .lint-tools.toml; }
+          [ "$(pinned typos)" = "$TYPOS_VERSION" ] || { echo "typos pin differs from .lint-tools.toml"; exit 1; }
+          npm_pin="$(node -p "require('./Tools/Lint/package.json').devDependencies['markdownlint-cli2']")"
+          [ "$(pinned markdownlint-cli2)" = "$npm_pin" ] || { echo "Tools/Lint/package.json differs from .lint-tools.toml"; exit 1; }
+
+          dir="$RUNNER_TEMP/text-check"
+          mkdir -p "$dir"
+          typos_tar="typos-v${TYPOS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$dir/$typos_tar" \
+            "https://github.com/crate-ci/typos/releases/download/v${TYPOS_VERSION}/${typos_tar}"
+          echo "${TYPOS_SHA256}  $dir/$typos_tar" | sha256sum -c -
+          tar -xzf "$dir/$typos_tar" -C "$dir" ./typos
+
+          npm ci --prefix Tools/Lint --ignore-scripts --no-audit --no-fund
+
+          "$dir/typos" --version
+          Tools/Lint/node_modules/.bin/markdownlint-cli2 --version
+
+      - name: typos
+        run: |
+          "$RUNNER_TEMP/text-check/typos" --config .typos.toml --format brief
+
+      - name: markdownlint-cli2
+        run: |
+          Tools/Lint/node_modules/.bin/markdownlint-cli2 "**/*.[mM][dD]"
 
   # Fails on the code patterns that keep reaching review (#176): Move-Item -Force as a file
   # replacement, a variable -Path where -LiteralPath exists, a web call without -TimeoutSec,
