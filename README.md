@@ -125,10 +125,17 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
     `npm install --global markdownlint-cli2`.
   - The hook exports only the root `.markdownlint-cli2.jsonc` and root `.gitignore`, so nested
     Markdown configs and nested ignore files are not applied by the hook.
+  - A staged path that contains a newline cannot be passed to `typos` and blocks the commit.
+    A config file (`.typos.toml`, `.markdownlint-cli2.jsonc`) that is staged for deletion is
+    treated as absent, not read from the working tree.
   - A renamed file counts as a new file, so its whole content is checked. Moving a file off the
     temporary Markdown list in `.markdownlint-cli2.jsonc` makes it checked from then on.
   - The grammar check runs `bin/prose_check.py` from a prose-tooling checkout (`PROSE_TOOLING_DIR`,
-    default `~/Developer/prose-tooling`, using its `.venv` Python) on staged Markdown. Exit 1
+    default `~/Developer/prose-tooling`, using its `.venv` Python) on staged Markdown. A missing
+    default checkout skips with a notice, but a `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` that
+    you set and that does not exist blocks. The validated server is passed to the client with
+    `--server`. Relative override paths (`TYPOS_BIN`, `MARKDOWNLINT_CLI2_BIN`, `PROSE_TOOLING_DIR`,
+    `PROSE_TOOLING_PYTHON`) are relative to the directory you run `git commit` from. Exit 1
     blocks. Exit 2 means the client could not reach or start the local LanguageTool server, and
     the hook blocks with the command to start it (`bin/prose-lint-server.sh start`). The client
     may start, and on first use pull, the LanguageTool container. A missing checkout skips with a

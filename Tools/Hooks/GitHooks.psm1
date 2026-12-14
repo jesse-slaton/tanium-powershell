@@ -25,7 +25,8 @@ function Invoke-GitRaw {
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)][string[]]$Arguments,
-        [string]$WorkingDirectory = (Get-Location).ProviderPath
+        [string]$WorkingDirectory = (Get-Location).ProviderPath,
+        [switch]$AllowFailure
     )
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'git'
@@ -40,6 +41,7 @@ function Invoke-GitRaw {
     $proc.StandardOutput.BaseStream.CopyTo($ms)
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
+        if ($AllowFailure) { return , [byte[]]@() }
         throw "git $($Arguments -join ' ') failed (exit $($proc.ExitCode)): $($errTask.Result.Trim())"
     }
     , $ms.ToArray()
@@ -164,6 +166,30 @@ function Get-BlobBytesBySha {
     Invoke-GitRaw -Arguments @('cat-file', 'blob', $Sha)
 }
 
+function Get-IndexEntrySha {
+    <#
+    .SYNOPSIS
+        Returns the blob id the index holds for a path, or $null when the path is not in the
+        index. A real git failure throws; only "not in the index" is an empty answer.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Path)
+    $bytes = Invoke-GitRaw -Arguments @('--literal-pathspecs', 'ls-files', '--stage', '-z', '--', $Path)
+    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+    $m = [regex]::Match($text, '^\d+ ([0-9a-f]+) \d\t')
+    if ($m.Success) { $m.Groups[1].Value }
+}
+
+function Test-PathInHead {
+    # True when HEAD tracks the path. False for a repository with no commit yet.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Path)
+    $head = [System.Text.Encoding]::UTF8.GetString((Invoke-GitRaw -Arguments @('rev-parse', '--quiet', '--verify', 'HEAD^{commit}') -AllowFailure)).Trim()
+    if (-not $head) { return $false }
+    $bytes = Invoke-GitRaw -Arguments @('--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', $Path)
+    $bytes.Length -gt 0
+}
+
 function Get-LintPin {
     <# .SYNOPSIS Returns the pinned version of a tool from .lint-tools.toml, or $null. #>
     [CmdletBinding()]
@@ -172,6 +198,16 @@ function Get-LintPin {
     if (-not (Test-Path -LiteralPath $file)) { return $null }
     $m = [regex]::Match([System.IO.File]::ReadAllText($file), '(?m)^\s*' + [regex]::Escape($Tool) + '\s*=\s*"([^"]+)"')
     if ($m.Success) { $m.Groups[1].Value }
+}
+
+function Resolve-HookPath {
+    # Returns the absolute provider path of an existing file (or folder), relative to the current
+    # location, or $null. -LiteralPath, so a name with wildcard characters is taken as written.
+    [CmdletBinding()]
+    param ([string]$Path, [switch]$Leaf)
+    $type = if ($Leaf) { 'Leaf' } else { 'Container' }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType $type)) { return $null }
+    (Resolve-Path -LiteralPath $Path).ProviderPath
 }
 
 function Find-HookTool {
@@ -184,7 +220,9 @@ function Find-HookTool {
     param ([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$EnvVar)
     $override = [System.Environment]::GetEnvironmentVariable($EnvVar)
     if ($override) {
-        if (Test-Path -LiteralPath $override -PathType Leaf) { return [pscustomobject]@{ Path = $override; Bad = $null } }
+        # Resolve now: the tool is started from a temporary folder, where a relative path breaks.
+        $abs = Resolve-HookPath -Path $override -Leaf
+        if ($abs) { return [pscustomobject]@{ Path = $abs; Bad = $null } }
         return [pscustomobject]@{ Path = $null; Bad = "$EnvVar is set to '$override', which is not a file" }
     }
     # Test seam: the hook tests set this so a tool installed on the developer machine is never reached.
@@ -223,7 +261,7 @@ function Invoke-HookTool {
     Push-Location -LiteralPath $WorkingDirectory
     try {
         $ErrorActionPreference = 'Continue'
-        if ($IsWindows) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false }
+        if ($env:OS -eq 'Windows_NT') { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false }
         try {
             $global:LASTEXITCODE = 0
             $out = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
@@ -234,7 +272,7 @@ function Invoke-HookTool {
     finally {
         Pop-Location
         $ErrorActionPreference = $savedPref
-        if ($IsWindows) { [Console]::OutputEncoding = $savedEncoding }
+        if ($env:OS -eq 'Windows_NT') { [Console]::OutputEncoding = $savedEncoding }
         foreach ($k in @($savedEnv.Keys)) { [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k]) }
     }
 }
@@ -305,8 +343,16 @@ function Invoke-StagedLintCheck {
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$RepoRoot)
     $items = New-Object System.Collections.Generic.List[object]
+    $blocked = $false
     foreach ($change in @(Get-StagedChange)) {
         if ($change.Mode -in '120000', '160000') { continue }
+        if ($change.Path -match "[`r`n]") {
+            # The typos file list is newline separated, so such a name cannot be passed safely.
+            $shown = $change.Path.Replace("`r", '\r').Replace("`n", '\n')
+            Write-HookNotice "staged path contains a newline or carriage return and cannot be checked: '$shown'. Rename it."
+            $blocked = $true
+            continue
+        }
         $bytes = Get-BlobBytesBySha -Sha $change.Sha
         # A UTF-16 byte order mark means text full of NUL bytes; test it before the NUL test.
         $utf16 = $bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))
@@ -314,7 +360,7 @@ function Invoke-StagedLintCheck {
         if (-not $utf16 -and $head -gt 0 -and [System.Array]::IndexOf($bytes, [byte]0, 0, $head) -ge 0) { continue }
         $items.Add([pscustomobject]@{ Path = $change.Path; Bytes = $bytes })
     }
-    if ($items.Count -eq 0) { return $false }
+    if ($items.Count -eq 0) { return $blocked }
     $markdown = @($items | Where-Object { $_.Path -match '\.md$' } | ForEach-Object { $_.Path })
 
     $tree = Join-Path ([System.IO.Path]::GetTempPath()) ('tanium-hook-' + [guid]::NewGuid().ToString('N'))
@@ -330,10 +376,14 @@ function Invoke-StagedLintCheck {
         foreach ($name in '.typos.toml', '.markdownlint-cli2.jsonc', '.gitignore') {
             $dest = Join-Path $tree $name
             if (Test-Path -LiteralPath $dest) { continue }
-            try { [System.IO.File]::WriteAllBytes($dest, (Get-StagedBlobBytes -Path $name)) }
-            catch { if (Test-Path -LiteralPath (Join-Path $RepoRoot $name)) { Copy-Item -LiteralPath (Join-Path $RepoRoot $name) -Destination $dest } }
+            $sha = Get-IndexEntrySha -Path $name
+            if ($sha) { [System.IO.File]::WriteAllBytes($dest, (Get-BlobBytesBySha -Sha $sha)) }
+            elseif (-not (Test-PathInHead -Path $name)) {
+                # Never tracked: the working copy is the best available. Deleted in the index
+                # (tracked in HEAD): the staged state has no such file, so leave it out.
+                if (Test-Path -LiteralPath (Join-Path $RepoRoot $name)) { Copy-Item -LiteralPath (Join-Path $RepoRoot $name) -Destination $dest }
+            }
         }
-        $blocked = $false
 
         $typos = Get-LintToolPath -Tool 'typos' -EnvVar 'TYPOS_BIN' -Hint 'https://github.com/crate-ci/typos' -RepoRoot $RepoRoot -Root $tree
         if ($typos.Blocked) { $blocked = $true }
@@ -341,7 +391,10 @@ function Invoke-StagedLintCheck {
             $list = Join-Path ([System.IO.Path]::GetTempPath()) ('tanium-hook-' + [guid]::NewGuid().ToString('N') + '.txt')
             try {
                 [System.IO.File]::WriteAllText($list, (($items | ForEach-Object { $_.Path }) -join "`n") + "`n", (New-Object System.Text.UTF8Encoding -ArgumentList $false))
-                $r = Invoke-HookTool -Exe $typos.Path -Arguments @('--config', '.typos.toml', '--force-exclude', '--format', 'brief', '--file-list', $list) -WorkingDirectory $tree
+                # With no .typos.toml in the staged state, run with the defaults and ignore any
+                # configuration file a parent of the temporary folder might hold.
+                $configArgs = @(if (Test-Path -LiteralPath (Join-Path $tree '.typos.toml')) { '--config'; '.typos.toml' } else { '--isolated' })
+                $r = Invoke-HookTool -Exe $typos.Path -Arguments ($configArgs + @('--force-exclude', '--format', 'brief', '--file-list', $list)) -WorkingDirectory $tree
             }
             # Best-effort cleanup of the temporary list file; a leftover temp file must not fail the hook.
             finally { Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue }
@@ -353,19 +406,38 @@ function Invoke-StagedLintCheck {
             if ($mdl.Blocked) { $blocked = $true }
             elseif ($mdl.Path) {
                 # The tree holds only staged files, so the glob lints exactly the staged Markdown
-                # and no file name reaches a command line (a .cmd shim on Windows).
-                $r = Invoke-HookTool -Exe $mdl.Path -Arguments @('**/*.md') -WorkingDirectory $tree
+                # and no file name reaches a command line (a .cmd shim on Windows). The glob matches the
+                # extension in any case, as the staged-file selection above does.
+                $r = Invoke-HookTool -Exe $mdl.Path -Arguments @('**/*.[mM][dD]') -WorkingDirectory $tree
                 if ($r.Code -ne 0) { Write-HookNotice 'markdownlint-cli2 found structure problems in staged Markdown:'; [Console]::Error.WriteLine($r.Text); $blocked = $true }
             }
 
-            $proseDir = $env:PROSE_TOOLING_DIR
-            if (-not $proseDir) { $proseDir = Join-Path $HOME 'Developer/prose-tooling' }
+            # An override that is set but wrong is an error; only the unset default can skip.
+            $explicitDir = [bool]$env:PROSE_TOOLING_DIR
+            $proseDir = if ($explicitDir) { $(if (Resolve-HookPath -Path $env:PROSE_TOOLING_DIR) { Resolve-HookPath -Path $env:PROSE_TOOLING_DIR } else { $env:PROSE_TOOLING_DIR }) }
+            elseif ($env:TANIUM_HOOK_NO_PATH_LOOKUP) { Join-Path ([System.IO.Path]::GetTempPath()) 'tanium-hook-no-prose-tooling' }  # test seam: never the real checkout
+            else { Join-Path $HOME 'Developer/prose-tooling' }
             $client = Join-Path $proseDir 'bin/prose_check.py'
             $python = $env:PROSE_TOOLING_PYTHON
+            $explicitPython = [bool]$python
+            if ($explicitPython) { $absPython = Resolve-HookPath -Path $python -Leaf; if ($absPython) { $python = $absPython } }
             if (-not $python) { $python = '.venv/Scripts/python.exe', '.venv/bin/python' | ForEach-Object { Join-Path $proseDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1 }
             $server = if ($env:PROSE_LINT_SERVER) { $env:PROSE_LINT_SERVER } else { 'http://localhost:8081' }
             $reason = ''
-            if (-not ((Test-Path -LiteralPath $client -PathType Leaf) -and $python -and (Test-Path -LiteralPath $python -PathType Leaf))) {
+            $haveClient = Test-Path -LiteralPath $client -PathType Leaf
+            if ($explicitPython -and -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+                Write-HookNotice "grammar check cannot run: PROSE_TOOLING_PYTHON is set to '$python', which is not a file."
+                $blocked = $true
+            }
+            elseif ($explicitDir -and -not $haveClient) {
+                Write-HookNotice "grammar check cannot run: PROSE_TOOLING_DIR is set to '$proseDir', which has no bin/prose_check.py."
+                $blocked = $true
+            }
+            elseif ($explicitDir -and -not $python) {
+                Write-HookNotice "grammar check cannot run: PROSE_TOOLING_DIR is set to '$proseDir', which has no .venv Python (set PROSE_TOOLING_PYTHON or create the venv)."
+                $blocked = $true
+            }
+            elseif (-not ($haveClient -and $python)) {
                 Write-HookNotice "prose-tooling not found at $proseDir (needs bin/prose_check.py and its .venv); grammar check skipped. Set PROSE_TOOLING_DIR to use another checkout."
             }
             elseif (-not (Test-LocalProseServer -Value $server -Reason ([ref]$reason))) {
@@ -384,7 +456,7 @@ function Invoke-StagedLintCheck {
                     $proxyEnv.Add('NO_PROXY', 'localhost,127.0.0.1,::1')
                     $proxyEnv.Add('no_proxy', 'localhost,127.0.0.1,::1')
                 }
-                $r = Invoke-HookTool -Exe $python -Arguments (@($client, '--lang', 'en-US', '--') + $markdown) -WorkingDirectory $tree -Env $proxyEnv
+                $r = Invoke-HookTool -Exe $python -Arguments (@($client, '--lang', 'en-US', '--server', $server, '--') + $markdown) -WorkingDirectory $tree -Env $proxyEnv
                 switch ($r.Code) {
                     0 { if ($r.Text) { [Console]::Error.WriteLine($r.Text) } }
                     2 {
@@ -408,4 +480,4 @@ function Invoke-StagedLintCheck {
 Export-ModuleMember -Function Get-HookBypassText, Invoke-GitRaw, Get-HookRepoRoot, Get-StagedPowerShellFile,
 Get-StagedBlobBytes, Get-PinnedScriptAnalyzerVersion, Import-PinnedScriptAnalyzer,
 Get-HookFormatterSettings, ConvertFrom-HookBytes, Get-StagedChange, Get-LintPin, Find-HookTool,
-Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-LintToolPath, Test-LocalProseServer
+Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntrySha, Test-PathInHead, Resolve-HookPath, Get-LintToolPath, Test-LocalProseServer
