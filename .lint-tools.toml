@@ -3,5 +3,7 @@
 # text-check job in .github/workflows/test.yml fails when its own pins differ. To bump typos, also
 # change its version and checksum in that workflow. To bump markdownlint-cli2, also change
 # Tools/Lint/package.json and regenerate Tools/Lint/package-lock.json.
+# The katex override in that package.json clears GHSA-238p-pmpm-9mq7: micromark-extension-math
+# asks for katex ^0.16.0. Remove the override once it accepts katex >= 0.18.2.
 typos = "1.53.0"
-markdownlint-cli2 = "0.18.1"
+markdownlint-cli2 = "0.24.2"

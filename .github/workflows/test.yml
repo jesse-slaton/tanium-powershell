@@ -217,6 +217,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # markdownlint-cli2 needs Node 22 or later, so do not depend on the runner image's default.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
       - name: Install pinned typos and markdownlint-cli2
         env:
           TYPOS_VERSION: 1.53.0
