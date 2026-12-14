@@ -9,18 +9,5 @@
     "MD013": false
   },
   // Skip files that are listed in .gitignore (build output, local scratch).
-  "gitignore": true,
-  // TEMPORARY (issue #193 part 2 removes this list and fixes each file). These files already
-  // had structure findings when the check was added; listing them keeps the check green while
-  // every other file, including any new one, is still checked in full.
-  "ignores": [
-    "docs/MSIX-Package-Support.md",
-    "docs/Pipeline-Automation-Design.md",
-    "docs/TANIUM_CANDIDATES.md",
-    "docs/Tanium-Deploy-Package-Metadata-Specification.md",
-    "docs/TaniumDeployPackage-Module-Design.md",
-    "Modules/TaniumDeployPackage/README.md",
-    "Sensors/README.md",
-    "STANDARDS.md"
-  ]
+  "gitignore": true
 }

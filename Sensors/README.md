@@ -99,6 +99,7 @@ else {
 Before deploying:
 
 1. **Test execution time**: Must be under 1000ms
+
    ```powershell
    Measure-Command { .\SensorName.ps1 }
    ```

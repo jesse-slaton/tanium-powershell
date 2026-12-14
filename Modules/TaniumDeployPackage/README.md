@@ -15,6 +15,7 @@ PowerShell module for generating Tanium Deploy packages from various sources (Mi
 ### Manual Installation
 
 1. Copy the `TaniumDeployPackage` folder to one of your PowerShell module directories:
+
    ```powershell
    # User modules (recommended)
    $env:USERPROFILE\Documents\WindowsPowerShell\Modules\TaniumDeployPackage
@@ -24,6 +25,7 @@ PowerShell module for generating Tanium Deploy packages from various sources (Mi
    ```
 
 2. Import the module:
+
    ```powershell
    Import-Module TaniumDeployPackage
    ```
@@ -48,11 +50,13 @@ Get-Command -Module TaniumDeployPackage
 Downloads files using BITS (Background Intelligent Transfer Service) with progress tracking and automatic resume capability. Falls back to WebClient if BITS is unavailable.
 
 **Syntax:**
+
 ```powershell
 Invoke-FileDownload -Url <string> -Destination <string> [-UseBits]
 ```
 
 **Parameters:**
+
 - **Url** (required): URL of the file to download
 - **Destination** (required): Local path where the file should be saved
 - **UseBits** (optional): Use BITS for download (default: $true)
@@ -68,6 +72,7 @@ Invoke-FileDownload -Url "https://example.com/file.exe" -Destination "C:\Temp\fi
 ```
 
 **Features:**
+
 - Real-time progress bar with percentage, speed, and ETA
 - Automatic resume for interrupted downloads (BITS only)
 - SHA-256 hash calculation after download
@@ -79,14 +84,17 @@ Invoke-FileDownload -Url "https://example.com/file.exe" -Destination "C:\Temp\fi
 These functions are available for internal module use but not exported:
 
 ### Metadata Generation
+
 - **New-TaniumDeployMetadata**: Generates Tanium Deploy JSON metadata
 - **New-PackageReadme**: Generates package README documentation
 
 ### Script Generation
+
 - **New-InstallScript**: Generates PowerShell install wrapper scripts
 - **New-RemoveScript**: Generates PowerShell removal wrapper scripts
 
 ### Helper Functions
+
 - **Get-ArchitectureFromString**: Parses architecture (x64, x86, ARM64) from strings
 - **Get-CompactOSName**: Generates compact OS names for self-service display (Win10, Win11, etc.)
 - **Get-SizeInMB**: Converts size strings (KB, MB, GB) to megabytes
@@ -98,6 +106,7 @@ These functions are available for internal module use but not exported:
 Type-safe class for package metadata with validation.
 
 **Properties:**
+
 - Vendor, ProductName, ProductVersion, Architecture
 - DiskSpaceMB, MemoryMB
 - DownloadUrl, SHA256, AdditionalDetails
@@ -106,6 +115,7 @@ Type-safe class for package metadata with validation.
 - InstallRequirements, InstallVerification
 
 **Methods:**
+
 - `ToHashtable()`: Converts to hashtable for JSON serialization
 - `Validate()`: Validates all required fields are present
 
@@ -146,6 +156,7 @@ $sizeMB = Get-SizeInMB -SizeString "3933.9 MB"
 This module follows Tanium best practices for package generation:
 
 ### Hotfixes / Windows Updates
+
 - **Install Requirements**: Uses bogus registry path `HKLM\Path\Does\Not\Exist` to ensure install always runs
 - **Install Verification**: Uses WQL query against Win32_QuickFixEngineering
 - **Timeout**: 60 minutes for install, 30 minutes for removal
@@ -154,6 +165,7 @@ This module follows Tanium best practices for package generation:
 - **Additional Details**: Link to Microsoft Support KB article
 
 ### Applications
+
 - **Install Requirements**: Registry path checks for existing installations
 - **Install Verification**: WQL queries or registry checks
 - **Timeout**: Based on application complexity
@@ -193,6 +205,7 @@ For architecture and design details, see: [docs/TaniumDeployPackage-Module-Desig
 ## Roadmap
 
 ### Phase 1: Core Functionality (Current)
+
 - [x] File download with BITS support
 - [x] Metadata generation
 - [x] Script generation (install/remove)
@@ -200,16 +213,19 @@ For architecture and design details, see: [docs/TaniumDeployPackage-Module-Desig
 - [x] Module structure and manifest
 
 ### Phase 2: Windows Update Catalog Integration (Planned)
+
 - Refactor `Get-UpdateCatalogPackage.ps1` to use module
 - Add `New-UpdateCatalogPackage` exported function
 - MSCatalogLTS integration
 
 ### Phase 3: WinGet Integration (Planned)
+
 - `New-WinGetPackage` function
 - WinGet manifest parsing
 - Automatic download URL resolution
 
 ### Phase 4: Manual Installer Support (Planned)
+
 - `New-ManualInstallerPackage` function
 - Interactive metadata wizard
 - Template-based script generation
@@ -233,6 +249,7 @@ Jesse Slaton
 Initial release of TaniumDeployPackage module.
 
 **Features:**
+
 - BITS-based file download with progress tracking and resume capability
 - Automatic fallback to WebClient if BITS unavailable
 - Reusable functions for Tanium Deploy package generation
@@ -240,9 +257,11 @@ Initial release of TaniumDeployPackage module.
 - Follows Tanium Deploy best practices
 
 **Exported Functions:**
+
 - `Invoke-FileDownload`: Download files with BITS/WebClient and progress tracking
 
 **Internal Functions:**
+
 - `New-InstallScript`: Generate install wrapper scripts
 - `New-RemoveScript`: Generate removal wrapper scripts
 - `New-TaniumDeployMetadata`: Generate JSON metadata
@@ -250,6 +269,7 @@ Initial release of TaniumDeployPackage module.
 - Helper functions for parsing (architecture, OS, sizes)
 
 **References:**
+
 - Tanium Deploy Package Metadata Specification
 - MSCatalogLTS module integration
 
