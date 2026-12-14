@@ -4,10 +4,10 @@
 
 We release security updates for the following versions:
 
-| Version | Supported          |
-| ------- | ------------------ |
+| Version | Supported |
+| ------- | --------- |
 | main branch | :white_check_mark: |
-| Earlier commits | :x:                |
+| Earlier commits | :x: |
 
 **Note**: This repository is under active development and reorganization. Security fixes are applied to the main branch only.
 

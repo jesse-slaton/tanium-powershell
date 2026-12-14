@@ -414,7 +414,7 @@ Before committing Admin scripts:
 ### Diagnostic Information
 
 | Function | Purpose |
-|----------|---------|
+| ---------- | --------- |
 | Get-TaniumClientVersion | Get Client version |
 | Get-TaniumClientPatchVersion | Get Patch module version |
 | Get-TaniumClientDeployVersion | Get Deploy module version |
@@ -423,7 +423,7 @@ Before committing Admin scripts:
 ### Log Management
 
 | Function | Purpose |
-|----------|---------|
+| ---------- | --------- |
 | Get-TaniumClientLog | View Client logs |
 | Get-TaniumClientPatchLog | View Patch logs |
 | Get-TaniumClientDeployLog | View Deploy logs |
@@ -432,7 +432,7 @@ Before committing Admin scripts:
 ### Patch Management
 
 | Function | Purpose |
-|----------|---------|
+| ---------- | --------- |
 | Start-TaniumClientPatchScan | Initiate patch scan |
 | Get-TaniumClientPatchApplicablePatches | List applicable patches |
 | Get-TaniumClientPatchScanResults | Get scan results |
@@ -442,7 +442,7 @@ Before committing Admin scripts:
 ### Deploy Management
 
 | Function | Purpose |
-|----------|---------|
+| ---------- | --------- |
 | Get-TaniumClientDeployDeployment | List deployments |
 | Get-TaniumClientDeployScanHistory | Get scan history |
 | Start-TaniumClientDeployCatalogScan | Initiate catalog scan |

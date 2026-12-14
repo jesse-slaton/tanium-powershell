@@ -151,7 +151,7 @@ settings:
 Document all exit codes for automation:
 
 | Exit Code | Meaning | Example |
-|-----------|---------|---------|
+| ----------- | --------- | --------- |
 | 0 | Success | Package generated successfully |
 | 1 | General error | Missing dependencies, network failure |
 | 2 | Invalid parameters | Missing required argument |
