@@ -42,20 +42,6 @@ extend-ignore-re = [
     "Section is writeable",
     # Registry value name that machines already hold; renaming it would orphan the stored count.
     "WmiRepairSucessCount",
-
-    # TEMPORARY (issue #193 part 2 removes the rest of this list, then fixes each spelling).
-    # Real misspellings that predate the check. Each pattern is the exact surrounding text of its
-    # one occurrence, so the same misspelling anywhere else, and every other misspelling, is still
-    # caught. Check what reads an output string before renaming it.
-    "Line nunbers stripped",
-    "being consistant",
-    "Get-OrdinalNumer function",
-    "\\) succesful attempt",
-    "Deploy Datbase file",
-    "\\$NotficationXmlString",
-    "the notificaton process",
-    "comma seperated values",
-    "for the passwrod because",
 ]
 
 [default.extend-identifiers]

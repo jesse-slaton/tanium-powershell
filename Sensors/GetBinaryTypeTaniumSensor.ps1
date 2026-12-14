@@ -44,7 +44,7 @@
     enum IMAGE_FILE_MACHINE {
         IMAGE_FILE_RELOCS_STRIPPED = 0x0001  # Relocation info stripped from file.
         IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002  # File is executable  (i.e. no unresolved external references).
-        IMAGE_FILE_LINE_NUMS_STRIPPED = 0x0004  # Line nunbers stripped from file.
+        IMAGE_FILE_LINE_NUMS_STRIPPED = 0x0004  # Line numbers stripped from file.
         IMAGE_FILE_LOCAL_SYMS_STRIPPED = 0x0008  # Local symbols stripped from file.
         IMAGE_FILE_AGGRESIVE_WS_TRIM = 0x0010  # Aggressively trim working set
         IMAGE_FILE_LARGE_ADDRESS_AWARE = 0x0020  # App can handle >2gb addresses
