@@ -6,6 +6,11 @@
 # step (Tools/Test-TrackedIdentifiers.ps1, #26) fails on a host, email domain, UNC path, workstation
 # path or IP address that is not on the public-vendor / reserved-name allowlist. It reads the tree
 # only; the optional private list (TANIUM_PRIVATE_IDENTIFIERS_FILE) is not set in the gate.
+# The typos step (spelling, .typos.toml) and the markdownlint step (Markdown structure,
+# .markdownlint-cli2.jsonc, #193) run over the whole tree (the Markdown glob matches the extension in any case) and
+# are skipped when the tool is not installed; CI always runs them at the versions in
+# .lint-tools.toml. The grammar check
+# (prose-tooling) is hook-only and not part of this gate.
 # NOT covered here: the Windows PowerShell 5.1 leg (CI covers it) and code coverage.
 # The pester step is not marked pure: Pester also picks up gitignored *.Tests.ps1 files
 # and the result depends on the installed pwsh, so a tree-keyed cached pass could be stale.
@@ -16,5 +21,7 @@ steps = [
   { name = "characters", run = "pwsh -NoProfile -File ./Tools/Test-TrackedCharacters.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "identifiers", run = "pwsh -NoProfile -File ./Tools/Test-TrackedIdentifiers.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "patterns", run = "pwsh -NoProfile -File ./Tools/Test-ScriptPatterns.ps1", skip_if_absent = "pwsh", pure = true },
+  { name = "typos", run = "typos --config .typos.toml --format brief", skip_if_absent = "typos", pure = true },
+  { name = "markdownlint", run = "markdownlint-cli2 \"**/*.[mM][dD]\"", skip_if_absent = "markdownlint-cli2", pure = true },
   { name = "actionlint", run = "actionlint", skip_if_absent = "actionlint", pure = true },
 ]

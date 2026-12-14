@@ -1,4 +1,4 @@
-# Spelling check (typos). The pre-commit hook uses this file; the
+# Spelling check (typos). The pre-commit hook, the local gate and CI use this file; the
 # tool version is pinned in .lint-tools.toml. Every permanent entry carries a one-line reason:
 # list only a token that is valid where it appears, never a real misspelling.
 #
@@ -6,10 +6,11 @@
 # valid tokens use the case-sensitive extend-identifiers table or a narrow extend-ignore-re.
 
 [files]
-# Hidden files and folders (.github, .claude) are checked too, so a whole-tree run agrees with
-# the hook, which is handed explicit paths. Only git's own folder is skipped.
+# Hidden files and folders (.github, .claude) are checked too, so the whole-tree runs (gate, CI)
+# agree with the hook, which is handed explicit paths. Only git's own folder and the generated
+# npm lockfile (integrity hashes, not prose) and its installed packages are skipped.
 ignore-hidden = false
-extend-exclude = [".git/"]
+extend-exclude = [".git/", "Tools/Lint/package-lock.json", "Tools/Lint/node_modules/"]
 
 [default]
 extend-ignore-re = [

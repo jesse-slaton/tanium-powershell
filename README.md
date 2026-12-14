@@ -118,13 +118,16 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   - `typos` checks spelling in all staged text files (`.typos.toml`). `markdownlint-cli2` checks
     the structure of staged Markdown (`.markdownlint-cli2.jsonc`, line length off).
   - Both skip with a printed notice when the tool is not installed, so a missing tool never
-    blocks a commit.
+    blocks a commit. CI always runs them (job `text-check`), and so does the local gate
+    (`.gates.toml`, skipped there too when the tool is absent).
     A `TYPOS_BIN` or `MARKDOWNLINT_CLI2_BIN` override that names a missing file blocks instead.
-    The versions are pinned in `.lint-tools.toml`, and the hook notes a local version that differs.
+    CI pins the versions in `.lint-tools.toml` (typos by checksum, markdownlint-cli2 through the
+    committed `Tools/Lint/package-lock.json`), and the hook notes a local version that differs.
     Install `typos` from <https://github.com/crate-ci/typos> and `markdownlint-cli2` with
     `npm install --global markdownlint-cli2`.
   - The hook exports only the root `.markdownlint-cli2.jsonc` and root `.gitignore`, so nested
-    Markdown configs and nested ignore files are not applied by the hook.
+    Markdown configs and nested ignore files are not applied by the hook. CI and the gate run
+    markdownlint-cli2 over the whole tree, so they do apply them.
   - A staged path that contains a newline cannot be passed to `typos` and blocks the commit.
     A config file (`.typos.toml`, `.markdownlint-cli2.jsonc`) that is staged for deletion is
     treated as absent, not read from the working tree.
@@ -143,6 +146,7 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
   - Content goes only to a local server. The effective `PROSE_LINT_SERVER` (default
     `http://localhost:8081`) must be a loopback URL, or the hook blocks. The client runs with
     proxy variables cleared.
+  - The grammar check is not run in CI or the gate; it needs a local LanguageTool server.
   - Some existing files are listed in the temporary sections
     of `.typos.toml` and `.markdownlint-cli2.jsonc` until they are fixed (issue #193).
 - **pre-push** runs the local gate (`.gates.toml`) through the gate-runner when one is found

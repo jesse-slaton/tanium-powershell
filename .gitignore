@@ -64,3 +64,6 @@ Admin/Software/WinGetPackage/*
 /opencode.json
 /.vscode/mcp.json
 /AGENTS.md
+
+# Pinned lint tools installed by CI (Tools/Lint/package-lock.json)
+node_modules/
