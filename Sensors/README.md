@@ -23,7 +23,7 @@ R-17 to R-21. See [STANDARDS.md](../STANDARDS.md).
 ## Current Sensors
 
 | Sensor | Purpose |
-|--------|---------|
+| -------- | --------- |
 | Get-ComputerInfo.ps1 | Computer model/manufacturer information |
 | GetOdbcDsnsToJSON.ps1 | ODBC data sources in JSON format |
 | GetOSBrandName.ps1 | Operating system brand name |

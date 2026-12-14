@@ -32,7 +32,7 @@ function files stay as this repository's own code or are retired with it is #29'
 ## Summary
 
 | Decision | Files |
-|---|---|
+| --- | --- |
 | keep | 180 |
 | fix | 3 |
 | retire | 16 |
@@ -47,7 +47,7 @@ only reads its file. The drive-health, shadow-storage and Office-version package
 ## Inventory
 
 | Path | What it does | Role | Runs on endpoints | Help | PS 5.1 / 7.x notes | Decision |
-|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- |
 | `Admin/Deploy/Add-TaniumClientDeploySelfService-Package.ps1` | defines Add-TaniumClientDeploySelfServiceProfile, writes a Deploy end-user self-service profile JSON and wakes Deploy | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Admin/Deploy/Get-TaniumClientDeployDownloads-Package.ps1` | queries the Deploy downloads table from the local software-management.db via PSSQLite | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Admin/FileSystem/Get-TaniumClientDeployDbFile-Package.ps1` | returns or caches the path to the Tanium Client Deploy SQLite database | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |

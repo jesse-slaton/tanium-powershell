@@ -22,7 +22,7 @@ This report identifies scripts suitable for Tanium deployment:
 These scripts are ideal Tanium sensor candidates - they collect and report data without modifying system state.
 
 | Script | Lines | Indicators | Synopsis |
-|--------|-------|------------|----------|
+| -------- | ------- | ------------ | ---------- |
 | Get-TaniumClientPatchBlocklist.ps1 | 18 | Tanium-Named; Sensor-Pattern | (No description) |
 | Get-TaniumClientPatchScanConfiguration.ps1 | 18 | Tanium-Named; Sensor-Pattern | (No description) |
 | Get-TaniumClientPatchMaintenanceWindow.ps1 | 18 | Tanium-Named; Sensor-Pattern | (No description) |
@@ -504,7 +504,7 @@ These scripts output pipe-delimited data, making them excellent Tanium sensor ca
 These scripts have Tanium indicators but are also useful as general utilities.
 
 | Script | Functions | Indicators | Synopsis |
-|--------|-----------|------------|----------|
+| -------- | ----------- | ------------ | ---------- |
 | Compliance.psm1 | 24 | Registry-Read | Compares two string values based on conditions in valueData |
 | Find-Hack-Run.ps1 | 1 | Sensor-Pattern | (No description) |
 | GetBinaryType.ps1 | 1 | WOW64-Handling; Sensor-Pattern | Gets the binary executable type for a given set of files |

@@ -47,7 +47,7 @@ msiexec.exe /fa "package.msi" ALLUSERS=1 /qn /norestart /l*v "C:\path\to\repair.
 ### MSI Exit Codes
 
 | Code | Meaning | Action |
-|------|---------|--------|
+| ------ | --------- | -------- |
 | 0 | Success | Return 0 |
 | 3010 | Success, reboot required | Return 3010 |
 | 1605 | Product not found | Return 0 if Remove operation |
