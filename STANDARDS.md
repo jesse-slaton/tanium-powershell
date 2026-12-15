@@ -35,9 +35,9 @@ Classify a script before applying its rules:
 
 | Category | Purpose | Runs | Changes state? | Help | Directory |
 | --- | --- | --- | --- | --- | --- |
-| Sensor | Read endpoint state, return it | On the endpoint, under Tanium | Never (read-only) | Comment-based help block | `Sensors/` |
-| Platform package | Change endpoint state (config, registry, services) | On the endpoint, under Tanium | Yes | Comment-based help block | `Packages/<area>/` |
-| Deploy package | Install, update, or remove software | On the endpoint, through Tanium Deploy | Yes | Comment-based help block | `Deploy-Packages/` |
+| Sensor | Read endpoint state, return it | On the endpoint, under Tanium | Never (read-only) | Short help header (R-07) | `Sensors/` |
+| Platform package | Change endpoint state (config, registry, services) | On the endpoint, under Tanium | Yes | Short help header (R-07) | `Packages/<area>/` |
+| Deploy package | Install, update, or remove software | On the endpoint, through Tanium Deploy | Yes | Short help header (R-07) | `Deploy-Packages/` |
 | Admin/API script | Manage the Tanium Client or call the Tanium API | Admin workstation, outside Tanium | Yes | Full comment-based help (Get-Help) | `Admin/` |
 
 Selection rules:
@@ -194,13 +194,26 @@ header duplicated and conflicted with comment-based help.
 #>
 ```
 
-Admin and API scripts additionally MUST support `Get-Help` with at least two
-examples (rule R-29). Sensors, platform packages, and deploy packages need the help
-block but are not run interactively, so their `.NOTES` records the prerequisites
-and Tanium specifications instead.
+How much help a script carries depends on its category:
 
-Checked by #45 (help block presence) and #48 (grade Complete). The `.NOTES`
-author and date content is checked by review.
+- **Sensors, platform packages, and deploy packages** (endpoint scripts) carry a
+  short header: `.SYNOPSIS` and `.NOTES` are required; `.NOTES` holds the author and
+  dates, the prerequisites, the Tanium specifications, and for a sensor its error
+  row (R-21). `.DESCRIPTION`, `.PARAMETER`, and `.EXAMPLE` are optional; add one only
+  when the synopsis cannot carry what an operator needs. Keep inline comments to the
+  ones that explain why (for example the comment R-06 requires); do not narrate the
+  code.
+- **Admin and API scripts** carry full help that `Get-Help` shows, with at least two
+  examples (rule R-29).
+
+Why: endpoint scripts are ephemeral. Tanium copies them to every endpoint, runs them
+non-interactively, and nobody reads them with `Get-Help` there. Every byte of help
+travels to every endpoint on every run, and a sensor script has a size budget
+(R-34). The full help lives in the admin scripts, which people do run at a shell.
+
+Checked by #45 (help block presence) and #48 (by category: endpoint scripts need
+`.SYNOPSIS` and `.NOTES`; admin and API scripts need Complete). The `.NOTES` author
+and date content is checked by review.
 
 ### R-08 Strict mode
 
@@ -429,6 +442,47 @@ Rule: a sensor that fails returns a defined error row as its result, never an em
 result. The error row is documented in the sensor's help block. A sensor ends with
 a defined exit code (0 for a result or a handled error row, non-zero only when the
 sensor itself cannot run).
+
+Checked by review.
+
+### R-33 Unique strings
+
+Rule: a sensor's answers MUST come from a small, stable set of values. Do not return
+values that change on every run or differ on every endpoint unless that value is the
+point of the sensor:
+
+- no current time, and no timestamp finer than the question needs (round to the day,
+  or return an age bucket such as `0-7 days`);
+- no GUIDs, random values, process IDs, session IDs, or temp file names;
+- no free-text exception messages; return the defined error row (R-21) instead;
+- no exact counters or sizes when a range answers the question (`1-10 GB`, not
+  `7,341,229,056`).
+
+When a sensor must return high-cardinality values (file hashes, paths, user names),
+its `.NOTES` says so and records the Max String Age to set on the sensor definition
+(Tanium's best practice is 7 days; custom sensors have it off by default).
+
+Why: Tanium stores every distinct answer string and keeps it in memory. Many unique,
+single-use strings grow that cache until questions show `[results currently
+unavailable]`. Source: [Manage sensor string growth](https://docs.tanium.com/en/user-guides/core-platform/tanium-console/cloud/reference-manage-sensor-string-growth).
+
+Checked by review.
+
+### R-34 Output and script size
+
+Rule: a sensor SHOULD return at most 1000 rows on a target endpoint (Tanium's
+best-practice ceiling); filter or parameterize a sensor that would return more. The
+client also enforces hard limits, `SensorMaxResultSize` (10,485,760 bytes by
+default) and `SensorMaxResultRowCount` (100,000 rows by default, Tanium Client 7.6.2
+and later); a result over either is cut off.
+
+Keep the sensor script itself small. Tanium does not publish a maximum script size
+that this repository could find, so treat size as a budget: a sensor carries only
+the helpers it calls, and its help follows the short header in R-07. When a limit is
+found, record it here with its source.
+
+Sources: [Tanium Server and Client 7.6.2.1204 release notes](https://kb.tanium.com/Release_Notes_Tanium_Server_and_Tanium_Client_(Version_7.6.2.1204))
+and [Sensor creation](https://kb.tanium.com/Sensor_Creation_6.2).
 
 Checked by review.
 
