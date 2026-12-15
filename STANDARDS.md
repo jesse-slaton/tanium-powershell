@@ -209,7 +209,7 @@ How much help a script carries depends on its category:
 Why: endpoint scripts are ephemeral. Tanium copies them to every endpoint, runs them
 non-interactively, and nobody reads them with `Get-Help` there. Every byte of help
 travels to every endpoint on every run, and a sensor script has a size budget
-(R-33). The full help lives in the admin scripts, which people do run at a shell.
+(R-34). The full help lives in the admin scripts, which people do run at a shell.
 
 Checked by #45 (help block presence) and #48 (by category: endpoint scripts need
 `.SYNOPSIS` and `.NOTES`; admin and API scripts need Complete). The `.NOTES` author
@@ -445,7 +445,7 @@ sensor itself cannot run).
 
 Checked by review.
 
-### R-32 Unique strings
+### R-33 Unique strings
 
 Rule: a sensor's answers MUST come from a small, stable set of values. Do not return
 values that change on every run or differ on every endpoint unless that value is the
@@ -468,7 +468,7 @@ unavailable]`. Source: [Manage sensor string growth](https://docs.tanium.com/en/
 
 Checked by review.
 
-### R-33 Output and script size
+### R-34 Output and script size
 
 Rule: a sensor SHOULD return at most 1000 rows on a target endpoint (Tanium's
 best-practice ceiling); filter or parameterize a sensor that would return more. The
