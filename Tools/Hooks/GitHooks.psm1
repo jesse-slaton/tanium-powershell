@@ -52,9 +52,10 @@ function Get-HookRepoRoot {
     [CmdletBinding()]
     param ()
     $bytes = Invoke-GitRaw -Arguments @('rev-parse', '--show-toplevel')
-    # Remove exactly one final CRLF or LF, not every trailing CR or LF: a Unix checkout path may
-    # itself end in a carriage return, and trimming the whole set would truncate it.
-    [System.Text.Encoding]::UTF8.GetString($bytes) -replace '\r?\n\z', ''
+    # Git appends one line terminator: CRLF on Windows, LF elsewhere. Strip only that terminator,
+    # and on Unix only LF, so a path that ends in a carriage return survives.
+    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+    if ($env:OS -eq 'Windows_NT') { $text -replace '\r?\n\z', '' } else { $text -replace '\n\z', '' }
 }
 
 function Get-StagedPowerShellFile {
@@ -324,7 +325,7 @@ function Test-HookPathReparsePoint {
     <#
     .SYNOPSIS
         Returns $true when Path, or any directory between Root (exclusive) and Path, is a
-        reparse point (a symbolic link, or a junction on Windows).
+        reparse point (a symbolic link, junction or other reparse point).
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Path)
@@ -426,9 +427,9 @@ namespace TaniumHook
     $stat = Get-Command -Name stat -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $stat) { return $null }
     # GNU stat first (Linux), then the BSD form (macOS); the wrong one exits non-zero.
-    $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-c', '%h', $Path) -WorkingDirectory (Get-Location).ProviderPath
+    $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-c', '%h', '--', $Path) -WorkingDirectory (Get-Location).ProviderPath
     if ($result.Code -ne 0) {
-        $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-f', '%l', $Path) -WorkingDirectory (Get-Location).ProviderPath
+        $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-f', '%l', '--', $Path) -WorkingDirectory (Get-Location).ProviderPath
     }
     $count = 0
     if ($result.Code -eq 0 -and [int]::TryParse($result.Text.Trim(), [ref]$count)) { return $count }

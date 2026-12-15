@@ -15,8 +15,11 @@
     Repairs the formatting of each file whose formatting differs, then tells you to git add it.
     On Windows it rewrites the working-tree copy in place under an exclusive lock. On macOS and
     Linux, where that lock is only advisory, it leaves the file unchanged and writes the
-    formatted text to <file>.formatted for you to review and move over the file. Refuses a file
-    whose working copy differs from its staged content, or changes during the run. Never stages.
+    formatted text to <file>.formatted for you to review and move over the file; the sidecar
+    keeps the source file mode. Refuses a file whose working copy differs from its staged
+    content or changes during the run, a path with a symbolic link, junction or other reparse
+    point, a hard-linked file on Windows, where it rewrites in place (or one whose link count
+    cannot be read), or a staged blob that changes during the run. Never stages.
 #>
 [CmdletBinding()]
 param ([switch]$Fix)
@@ -69,15 +72,17 @@ try {
             continue
         }
         $text = ConvertFrom-HookBytes -Bytes $bytes
-        # An empty blob, or one holding only a BOM, cannot be passed to Invoke-Formatter or
-        # Invoke-ScriptAnalyzer: both reject an empty string at parameter binding.
-        if ([string]::IsNullOrWhiteSpace($text)) { continue }
         # Invoke-Formatter throws on mixed CRLF and LF, which would abort the hook with
         # "hook failed" and hide the other findings. Report it as a normal problem instead.
+        # This check runs before the whitespace-only fast path below on purpose, so a file such
+        # as "\r\n\n" is still reported as mixed line endings.
         if ($text.Contains("`r`n") -and [regex]::IsMatch($text, '(?<!\r)\n')) {
             $problems.Add("  ${file}: mixed line endings (CRLF and LF)")
             continue
         }
+        # An empty blob, or one holding only a BOM, cannot be passed to Invoke-Formatter or
+        # Invoke-ScriptAnalyzer: both reject an empty string at parameter binding.
+        if ([string]::IsNullOrWhiteSpace($text)) { continue }
         $formatted = Invoke-Formatter -ScriptDefinition $text -Settings $settings
         if (-not [string]::Equals($formatted, $text, [System.StringComparison]::Ordinal)) {
             $problems.Add("  ${file}: formatting differs from Invoke-Formatter")
@@ -145,10 +150,18 @@ try {
                 }
                 # A sidecar under a symlinked directory would be written outside the repository:
                 # CreateNew guards the file name, not a link in a parent. Refuse as Windows does.
+                # Accepted residual risk: a link swapped in after this check and before the
+                # CreateNew below (time-of-check/time-of-use) is not caught here.
                 if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
-                    Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                    Write-HookError "pre-commit -Fix: $file is a symbolic link, junction or other reparse point (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
                     $refused = $true
                     continue
+                }
+                # Test seam: lets the tests stage a new blob just before the sidecar re-check.
+                if ($env:TANIUM_HOOK_TEST_SIDECAR_BARRIER) {
+                    [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_SIDECAR_BARRIER).ready", '')
+                    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                    while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_SIDECAR_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
                 }
                 # Re-check the index immediately before creating the sidecar, after the working copy
                 # and path checks, so a blob staged meanwhile is not paired with stale output.
@@ -168,44 +181,84 @@ try {
                     $refused = $true
                     continue
                 }
-                try { $output.Write($fixedBytes, 0, $fixedBytes.Length) }
-                finally { $output.Dispose() }
                 # The README tells the user to move the sidecar over the original, so keep the
-                # source's Unix mode: the default 0644 would silently drop an executable bit.
-                $unixModeType = 'System.IO.UnixFileMode' -as [type]
-                if ($unixModeType) {
-                    [System.IO.File]::SetUnixFileMode($outputPath, [System.IO.File]::GetUnixFileMode($workPath))
+                # source's Unix mode: the default 0644 would silently drop an executable bit. Set it
+                # through the open handle, before it is closed: a path-based change after Dispose
+                # would follow a symbolic link that another process swapped in for the sidecar.
+                $modeError = $null
+                try {
+                    $output.Write($fixedBytes, 0, $fixedBytes.Length)
+                    # Test seam: lets the tests swap the sidecar path for a link before the mode change.
+                    if ($env:TANIUM_HOOK_TEST_MODE_BARRIER) {
+                        [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_MODE_BARRIER).ready", '')
+                        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                        while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_MODE_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
+                    }
+                    try {
+                        $unixModeType = 'System.IO.UnixFileMode' -as [type]
+                        if ($unixModeType) {
+                            [System.IO.File]::SetUnixFileMode($output.SafeFileHandle, [System.IO.File]::GetUnixFileMode($workPath))
+                        }
+                        else {
+                            # PowerShell 7.2 runs on .NET 6, which has neither UnixFileMode nor a
+                            # handle-based mode change; read the mode with stat (GNU form, then the
+                            # BSD form macOS uses) and apply it with chmod. Accepted residual risk on
+                            # that runtime only: chmod goes by path, so the swap above is not caught.
+                            # PowerShell 7.0 and 7.1 send a native command's redirected stderr through
+                            # the error stream, so under Stop the GNU probe's usage message on macOS
+                            # would throw before the BSD form runs. Probe with Continue.
+                            $savedErrorActionPreference = $ErrorActionPreference
+                            try {
+                                $ErrorActionPreference = 'Continue'
+                                $modeText = & stat '-c' '%a' -- $workPath 2>$null
+                                if ($LASTEXITCODE -ne 0 -or -not $modeText) { $modeText = & stat '-f' '%Lp' -- $workPath 2>$null }
+                            }
+                            finally {
+                                $ErrorActionPreference = $savedErrorActionPreference
+                            }
+                            $modeText = [string]@($modeText)[0]
+                            if ($LASTEXITCODE -ne 0 -or -not $modeText) { throw "could not read the Unix mode of ${workPath} to preserve it on ${outputPath}" }
+                            & chmod -- $modeText $outputPath
+                            if ($LASTEXITCODE -ne 0) { throw "chmod $modeText failed on $outputPath" }
+                        }
+                    }
+                    catch {
+                        $modeError = $_.Exception.Message
+                    }
                 }
-                else {
-                    # PowerShell 7.2 runs on .NET 6, which has no UnixFileMode; read the mode with
-                    # stat (GNU form, then the BSD form macOS uses) and apply it with chmod.
-                    $modeText = & stat '-c' '%a' $workPath 2>$null
-                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { $modeText = & stat '-f' '%Lp' $workPath 2>$null }
-                    $modeText = [string]@($modeText)[0]
-                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { throw "could not read the Unix mode of ${workPath} to preserve it on ${outputPath}" }
-                    & chmod $modeText $outputPath
-                    if ($LASTEXITCODE -ne 0) { throw "chmod $modeText failed on $outputPath" }
+                finally {
+                    $output.Dispose()
+                }
+                if ($modeError) {
+                    # Leave the sidecar rather than delete it by path: a parent directory swapped for a
+                    # link after CreateNew would redirect the delete to a file outside the repository.
+                    Write-HookError "pre-commit -Fix: ${file}: could not preserve the Unix mode on $file.formatted ($modeError). Delete $file.formatted, then re-run -Fix."
+                    $refused = $true
+                    continue
                 }
                 Write-HookError "pre-commit -Fix: wrote the formatted $file to $file.formatted and left $file unchanged (on this platform a rewrite could lose an editor's concurrent save). Review it, move it over $file, then git add $file."
                 continue
             }
             # Windows: compare and write through one handle opened with FileShare.None, which denies
             # every other open, so a concurrent save fails instead of being overwritten.
+            # Accepted residual risk: a link swapped in after this check and before the open below
+            # (time-of-check/time-of-use) is not caught here.
             if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
-                Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                Write-HookError "pre-commit -Fix: $file is a symbolic link, junction or other reparse point (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
                 $refused = $true
                 continue
             }
             $changed = $false
             $indexChanged = $false
             $linkIssue = $false
+            $linkError = $null
             $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             try {
                 # One link is a plain file. A second link may point outside the repository, so
                 # rewriting this inode would mutate that file too; an unreadable count blocks too.
                 $linkCount = $null
                 try { $linkCount = Get-HookFileLinkCount -Handle $stream.SafeFileHandle }
-                catch { $linkCount = $null }
+                catch { $linkCount = $null; $linkError = $_.Exception.Message }
                 if ($linkCount -ne 1) {
                     $linkIssue = $true
                 }
@@ -244,7 +297,12 @@ try {
                 $stream.Dispose()
             }
             if ($linkIssue) {
-                Write-HookError "pre-commit -Fix: $file is hard-linked (or its link count could not be verified); -Fix will not rewrite it in place, because another link may point outside the repository. Break the link, then re-run."
+                if ($linkError) {
+                    Write-HookError "pre-commit -Fix: ${file}: could not read the link count: $linkError; -Fix will not rewrite it in place, because another link may point outside the repository. Fix the error, then re-run."
+                }
+                else {
+                    Write-HookError "pre-commit -Fix: $file is hard-linked; -Fix will not rewrite it in place, because another link may point outside the repository. Break the link, then re-run."
+                }
                 $refused = $true
                 continue
             }

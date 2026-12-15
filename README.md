@@ -121,9 +121,11 @@ lives in `Tools/Hooks/` and updates with the repository.
   exists, otherwise the four layout rules: braces, whitespace, 4-space indentation) and
   PSScriptAnalyzer at Error severity. It takes about a second on a small commit and does
   nothing (for the PowerShell checks) when no PowerShell file is staged. On a formatting failure run
-  `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files. On
-  Windows `-Fix` rewrites each file in place; on macOS and Linux it leaves the file unchanged
-  and writes `<file>.formatted` beside it, for you to review and move over the file first.
+  `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files.
+  `-Fix` rewrites in place on Windows and writes a `<file>.formatted` sidecar on macOS and Linux
+  (keeping the source file mode) for you to review and move over the file; it refuses symbolic
+  links, junctions, or other reparse points in the path, hard-linked files on Windows (where it
+  rewrites in place), and staged blobs that change during the run.
 - **pre-commit text checks** run on every commit that stages text, including a docs-only one,
   before the PowerShell early exit. They judge the staged content, and messages show repository
   paths.
