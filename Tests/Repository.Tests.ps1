@@ -151,7 +151,7 @@ Describe 'Repository: module manifests' {
 
     It 'has no tracked .psd1 that is not a module manifest (add a deliberate exception here if one is needed)' {
         # Known non-manifest .psd1 data files. The pattern gate's shrinking baseline is data.
-        $dataFiles = @('.pattern-baseline.psd1')
+        $dataFiles = @('.pattern-baseline.psd1', 'Tests/shards.psd1')
         $manifestPaths = @($script:trackedFiles | Where-Object {
                 if ($_ -notmatch '(?i)\.psd1$') { return $false }
                 $parent = Split-Path -Parent -Path $_
