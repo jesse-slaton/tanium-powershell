@@ -12,8 +12,11 @@
     pull) its local LanguageTool container.
 
 .PARAMETER Fix
-    Rewrites the working-tree copy of each file whose formatting differs, then tells you to
-    git add it. Refuses a file whose working copy differs from its staged content. Never stages.
+    Repairs the formatting of each file whose formatting differs, then tells you to git add it.
+    On Windows it rewrites the working-tree copy in place under an exclusive lock. On macOS and
+    Linux, where that lock is only advisory, it leaves the file unchanged and writes the
+    formatted text to <file>.formatted for you to review and move over the file. Refuses a file
+    whose working copy differs from its staged content, or changes during the run. Never stages.
 #>
 [CmdletBinding()]
 param ([switch]$Fix)
@@ -22,6 +25,8 @@ $ErrorActionPreference = 'Stop'
 
 function Write-HookError { param ([string]$Message) [Console]::Error.WriteLine($Message) }
 
+# Set before the try: under strict mode the finally block reads it on every exit path.
+$stagedSettingsFile = $null
 try {
     Import-Module -Name (Join-Path $PSScriptRoot 'GitHooks.psm1') -Force
     $root = Get-HookRepoRoot
@@ -38,19 +43,26 @@ try {
         exit 0
     }
 
-    $helpers = Join-Path $root 'Tests/TestHelpers.psm1'
-    if (-not (Test-Path -LiteralPath $helpers)) { throw "Missing $helpers (owns the encoding rule)." }
-    Import-Module -Name $helpers -Force
     Import-PinnedScriptAnalyzer -RepoRoot $root
-    $settings = Get-HookFormatterSettings -RepoRoot $root
-    $analyzerSettings = Join-Path $root 'PSScriptAnalyzerSettings.psd1'
-    $useAnalyzerSettings = Test-Path -LiteralPath $analyzerSettings
+    # The staged settings, not the working-tree file: the hook checks the commit being made.
+    $stagedSettingsFile = Export-StagedSettingsFile -RepoRoot $root
+    $settings = Get-HookFormatterSettings -RepoRoot $root -SettingsPath $stagedSettingsFile
+    $analyzerSettings = $stagedSettingsFile
+    $useAnalyzerSettings = [bool]$stagedSettingsFile
 
     $problems = New-Object System.Collections.Generic.List[string]
     $unformatted = New-Object System.Collections.Generic.List[string]
+    $validatedShas = New-Object 'System.Collections.Generic.Dictionary[string,string]' -ArgumentList ([System.StringComparer]::Ordinal)
     foreach ($file in $files) {
-        $bytes = Get-StagedBlobBytes -Path $file
-        $encoding = Get-PowerShellEncodingProblem -Bytes $bytes
+        $sha = Get-IndexEntrySha -Path $file
+        if (-not $sha) {
+            $problems.Add("  ${file}: no longer staged")
+            continue
+        }
+        # Read the blob by the index entry's id, and keep that id for the -Fix write check.
+        $bytes = Get-BlobBytesBySha -Sha $sha
+        $validatedShas[$file] = $sha
+        $encoding = Get-HookEncodingProblem -Bytes $bytes
         if ($encoding) {
             # Formatting a file with a broken encoding is meaningless, so skip the other checks.
             $problems.Add("  ${file}: encoding: $encoding")
@@ -60,6 +72,12 @@ try {
         # An empty blob, or one holding only a BOM, cannot be passed to Invoke-Formatter or
         # Invoke-ScriptAnalyzer: both reject an empty string at parameter binding.
         if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        # Invoke-Formatter throws on mixed CRLF and LF, which would abort the hook with
+        # "hook failed" and hide the other findings. Report it as a normal problem instead.
+        if ($text.Contains("`r`n") -and [regex]::IsMatch($text, '(?<!\r)\n')) {
+            $problems.Add("  ${file}: mixed line endings (CRLF and LF)")
+            continue
+        }
         $formatted = Invoke-Formatter -ScriptDefinition $text -Settings $settings
         if (-not [string]::Equals($formatted, $text, [System.StringComparison]::Ordinal)) {
             $problems.Add("  ${file}: formatting differs from Invoke-Formatter")
@@ -79,7 +97,13 @@ try {
         $unfixable = @($problems | Where-Object { $_ -notmatch 'formatting differs from Invoke-Formatter' })
         $refused = $false
         foreach ($file in $unformatted) {
-            $staged = Get-StagedBlobBytes -Path $file
+            if ($env:OS -ne 'Windows_NT' -and $file.Contains('\')) {
+                Write-HookError "pre-commit -Fix: $file has a backslash in its path, which is ambiguous on this platform; rename it before rewriting."
+                $refused = $true
+                continue
+            }
+            $validatedSha = $validatedShas[$file]
+            $staged = Get-BlobBytesBySha -Sha $validatedSha
             $workPath = Join-Path $root $file
             if (-not (Test-Path -LiteralPath $workPath -PathType Leaf)) {
                 # Staged and then deleted from the working tree: nothing to rewrite.
@@ -95,7 +119,145 @@ try {
             }
             $hasBom = $staged.Length -ge 3 -and $staged[0] -eq 0xEF -and $staged[1] -eq 0xBB -and $staged[2] -eq 0xBF
             $fixed = Invoke-Formatter -ScriptDefinition (ConvertFrom-HookBytes -Bytes $staged) -Settings $settings
-            [System.IO.File]::WriteAllText((Join-Path $root $file), $fixed, (New-Object System.Text.UTF8Encoding -ArgumentList $hasBom))
+            # Test seam: lets the tests pause between validation/formatting and the final checks.
+            if ($env:TANIUM_HOOK_TEST_BARRIER) {
+                [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_BARRIER).ready", '')
+                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
+            }
+            # The index entry must still hold the blob that was validated and formatted.
+            if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
+                $refused = $true
+                continue
+            }
+            $encoding = New-Object System.Text.UTF8Encoding -ArgumentList $hasBom
+            $fixedBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($fixed))
+            if ($env:OS -ne 'Windows_NT') {
+                # On macOS and Linux a FileShare.None lock is advisory, so an editor saving in place
+                # between the check and a rewrite could lose its edit. Leave the working file alone
+                # and write the formatted text beside it for the user to review and move.
+                $currentWork = [System.IO.File]::ReadAllBytes($workPath)
+                if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
+                    Write-HookError "pre-commit -Fix: $file changed during -Fix; re-run -Fix."
+                    $refused = $true
+                    continue
+                }
+                # A sidecar under a symlinked directory would be written outside the repository:
+                # CreateNew guards the file name, not a link in a parent. Refuse as Windows does.
+                if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
+                    Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                    $refused = $true
+                    continue
+                }
+                # Re-check the index immediately before creating the sidecar, after the working copy
+                # and path checks, so a blob staged meanwhile is not paired with stale output.
+                if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                    Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
+                    $refused = $true
+                    continue
+                }
+                # CreateNew refuses any existing path, including a symbolic link, which WriteAllBytes
+                # would follow and so truncate whatever it points at (possibly the file itself).
+                $outputPath = "$workPath.formatted"
+                try {
+                    $output = [System.IO.File]::Open($outputPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                }
+                catch [System.IO.IOException] {
+                    Write-HookError "pre-commit -Fix: $file.formatted already exists; move or delete it, then re-run -Fix."
+                    $refused = $true
+                    continue
+                }
+                try { $output.Write($fixedBytes, 0, $fixedBytes.Length) }
+                finally { $output.Dispose() }
+                # The README tells the user to move the sidecar over the original, so keep the
+                # source's Unix mode: the default 0644 would silently drop an executable bit.
+                $unixModeType = 'System.IO.UnixFileMode' -as [type]
+                if ($unixModeType) {
+                    [System.IO.File]::SetUnixFileMode($outputPath, [System.IO.File]::GetUnixFileMode($workPath))
+                }
+                else {
+                    # PowerShell 7.2 runs on .NET 6, which has no UnixFileMode; read the mode with
+                    # stat (GNU form, then the BSD form macOS uses) and apply it with chmod.
+                    $modeText = & stat '-c' '%a' $workPath 2>$null
+                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { $modeText = & stat '-f' '%Lp' $workPath 2>$null }
+                    $modeText = [string]@($modeText)[0]
+                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { throw "could not read the Unix mode of ${workPath} to preserve it on ${outputPath}" }
+                    & chmod $modeText $outputPath
+                    if ($LASTEXITCODE -ne 0) { throw "chmod $modeText failed on $outputPath" }
+                }
+                Write-HookError "pre-commit -Fix: wrote the formatted $file to $file.formatted and left $file unchanged (on this platform a rewrite could lose an editor's concurrent save). Review it, move it over $file, then git add $file."
+                continue
+            }
+            # Windows: compare and write through one handle opened with FileShare.None, which denies
+            # every other open, so a concurrent save fails instead of being overwritten.
+            if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
+                Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                $refused = $true
+                continue
+            }
+            $changed = $false
+            $indexChanged = $false
+            $linkIssue = $false
+            $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            try {
+                # One link is a plain file. A second link may point outside the repository, so
+                # rewriting this inode would mutate that file too; an unreadable count blocks too.
+                $linkCount = $null
+                try { $linkCount = Get-HookFileLinkCount -Handle $stream.SafeFileHandle }
+                catch { $linkCount = $null }
+                if ($linkCount -ne 1) {
+                    $linkIssue = $true
+                }
+                else {
+                    $currentWork = [byte[]]::new($stream.Length)
+                    $read = 0
+                    while ($read -lt $currentWork.Length) {
+                        $n = $stream.Read($currentWork, $read, $currentWork.Length - $read)
+                        if ($n -le 0) { break }
+                        $read += $n
+                    }
+                    if ($read -ne $currentWork.Length -or -not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
+                        $changed = $true
+                    }
+                    else {
+                        # Test seam: lets the tests stage a new blob while the exclusive handle is held.
+                        if ($env:TANIUM_HOOK_TEST_LOCK_BARRIER) {
+                            [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_LOCK_BARRIER).ready", '')
+                            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                            while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_LOCK_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
+                        }
+                        # The index entry must still hold the blob that was validated and formatted:
+                        # another process can stage a new blob before this handle is written.
+                        if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                            $indexChanged = $true
+                        }
+                        else {
+                            $stream.SetLength(0)
+                            $stream.Write($fixedBytes, 0, $fixedBytes.Length)
+                            $stream.Flush()
+                        }
+                    }
+                }
+            }
+            finally {
+                $stream.Dispose()
+            }
+            if ($linkIssue) {
+                Write-HookError "pre-commit -Fix: $file is hard-linked (or its link count could not be verified); -Fix will not rewrite it in place, because another link may point outside the repository. Break the link, then re-run."
+                $refused = $true
+                continue
+            }
+            if ($indexChanged) {
+                Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
+                $refused = $true
+                continue
+            }
+            if ($changed) {
+                Write-HookError "pre-commit -Fix: $file changed during -Fix; re-run -Fix."
+                $refused = $true
+                continue
+            }
             Write-HookError "pre-commit -Fix: reformatted $file (now: git add $file)"
         }
         if ($refused -or $unfixable.Count -gt 0) {
@@ -130,4 +292,12 @@ catch {
     Write-HookError "pre-commit: hook failed: $($_.Exception.Message)"
     Write-HookError (Get-HookBypassText -Hook commit)
     exit 1
+}
+finally {
+    # Best-effort cleanup of the staged settings copy; a leftover temp file must not fail the hook.
+    # .NET, not Remove-Item: a top-level cmdlet state change would need ShouldProcess.
+    if ($stagedSettingsFile) {
+        try { [System.IO.File]::Delete($stagedSettingsFile) }
+        catch { Write-HookError "pre-commit: could not delete the temporary settings file ${stagedSettingsFile}: $($_.Exception.Message)" }
+    }
 }
