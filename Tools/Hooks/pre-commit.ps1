@@ -155,6 +155,11 @@ try {
             }
             # Windows: compare and write through one handle opened with FileShare.None, which denies
             # every other open, so a concurrent save fails instead of being overwritten.
+            if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
+                Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                $refused = $true
+                continue
+            }
             $changed = $false
             $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             try {

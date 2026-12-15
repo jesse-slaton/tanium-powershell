@@ -281,6 +281,37 @@ function Resolve-HookPath {
     (Resolve-Path -LiteralPath $Path).ProviderPath
 }
 
+function Test-HookPathReparsePoint {
+    <#
+    .SYNOPSIS
+        Returns $true when Path, or any directory between Root (exclusive) and Path, is a
+        reparse point (a symbolic link, or a junction on Windows).
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Path)
+    $rootFull = [System.IO.Path]::GetFullPath($Root)
+    $trimChars = [System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar
+    $trimmedRoot = $rootFull.TrimEnd($trimChars)
+    if ($trimmedRoot) { $rootFull = $trimmedRoot }
+    $pathFull = [System.IO.Path]::GetFullPath($Path)
+    $relative = [System.IO.Path]::GetRelativePath($rootFull, $pathFull)
+    if ($relative -eq '..' -or $relative.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar) -or
+        $relative.StartsWith('..' + [System.IO.Path]::AltDirectorySeparatorChar) -or [System.IO.Path]::IsPathRooted($relative)) {
+        throw "Test-HookPathReparsePoint: '$Path' is not under '$Root'."
+    }
+    $separators = [char[]]@([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $segments = @($relative.Split($separators, [System.StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -ne '.' })
+    $current = $rootFull
+    foreach ($segment in $segments) {
+        $current = [System.IO.Path]::Combine($current, $segment)
+        # A missing component cannot be a reparse point; let the caller handle its absence.
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item) { return $false }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+    }
+    $false
+}
+
 function Find-HookTool {
     <#
     .SYNOPSIS
@@ -595,4 +626,4 @@ function Invoke-StagedLintCheck {
 Export-ModuleMember -Function Get-HookBypassText, Invoke-GitRaw, Get-HookRepoRoot, Get-StagedPowerShellFile,
 Get-StagedBlobBytes, Get-PinnedScriptAnalyzerVersion, Import-PinnedScriptAnalyzer,
 Get-HookFormatterSettings, Get-StagedConfigText, Export-StagedSettingsFile, ConvertFrom-HookBytes, Get-HookEncodingProblem, Get-StagedChange, Get-LintPin, Find-HookTool,
-Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntrySha, Test-PathInHead, Resolve-HookPath, Get-LintToolPath, Test-LocalProseServer
+Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntrySha, Test-PathInHead, Resolve-HookPath, Test-HookPathReparsePoint, Get-LintToolPath, Test-LocalProseServer

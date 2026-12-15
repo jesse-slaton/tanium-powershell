@@ -691,6 +691,22 @@ Describe 'pre-commit hook' {
         [System.IO.File]::ReadAllText($path) | Should -Be $script:BadFormat
     }
 
+    It '-Fix refuses a working-tree path that is a symbolic link on Windows' {
+        if ($env:OS -ne 'Windows_NT') { Set-ItResult -Skipped -Because 'only Windows -Fix rewrites the working file in place'; return }
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $outside = Join-Path $TestDrive ('outside-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [System.IO.File]::WriteAllBytes($outside, (ConvertTo-Bytes $script:BadFormat))
+        $path = Join-Path $script:Repo 'Foo.ps1'
+        Remove-Item -LiteralPath $path
+        try { [void](New-Item -ItemType SymbolicLink -Path $path -Target $outside) }
+        catch { Set-ItResult -Skipped -Because "symbolic links cannot be created on this platform: $($_.Exception.Message)"; return }
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'Foo\.ps1 is a symbolic link or junction \(or sits under one\); -Fix will not rewrite it\. Fix it by hand, then re-run\.'
+        [System.IO.File]::ReadAllBytes($outside) | Should -Be (ConvertTo-Bytes $script:BadFormat)
+    }
+
     It '-Fix refuses a staged PowerShell path containing a backslash on Unix' {
         if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'a backslash is a path separator on Windows'; return }
         $name = 'Bad\File.ps1'
@@ -1365,6 +1381,45 @@ Describe 'Find-HookTool' {
         finally {
             $env:TANIUM_TEST_UNSET_TOOL_VAR = $saved
         }
+    }
+}
+
+Describe 'Test-HookPathReparsePoint' {
+    BeforeAll {
+        Import-Module -Name (Join-Path $script:SourceRoot 'Tools/Hooks/GitHooks.psm1') -Force
+    }
+    # An earlier Describe may already have removed the module; that is not a failure.
+    AfterAll { Remove-Module -Name GitHooks -Force -ErrorAction SilentlyContinue }
+
+    It 'returns false for a plain file in the repository' {
+        $root = Join-Path $TestDrive ('reparse-plain-' + [guid]::NewGuid().ToString('N'))
+        $path = Join-Path $root 'Sensors/Nested/Foo.ps1'
+        [void](New-Item -ItemType Directory -Path (Split-Path -Path $path -Parent) -Force)
+        [System.IO.File]::WriteAllText($path, "Write-Output 1`n")
+        Test-HookPathReparsePoint -Root $root -Path $path | Should -BeFalse
+    }
+
+    It 'returns true for a symbolic link to a file' {
+        $root = Join-Path $TestDrive ('reparse-file-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $root)
+        $target = Join-Path $TestDrive ('reparse-target-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [System.IO.File]::WriteAllText($target, "Write-Output 1`n")
+        $link = Join-Path $root 'Foo.ps1'
+        try { [void](New-Item -ItemType SymbolicLink -Path $link -Target $target) }
+        catch { Set-ItResult -Skipped -Because "symbolic links cannot be created on this platform: $($_.Exception.Message)"; return }
+        Test-HookPathReparsePoint -Root $root -Path $link | Should -BeTrue
+    }
+
+    It 'returns true for a file under a symbolic link to a directory' {
+        $root = Join-Path $TestDrive ('reparse-dir-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $root)
+        $realDir = Join-Path $TestDrive ('reparse-realdir-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $realDir)
+        [System.IO.File]::WriteAllText((Join-Path $realDir 'Foo.ps1'), "Write-Output 1`n")
+        $linkDir = Join-Path $root 'Sensors'
+        try { [void](New-Item -ItemType SymbolicLink -Path $linkDir -Target $realDir) }
+        catch { Set-ItResult -Skipped -Because "symbolic links cannot be created on this platform: $($_.Exception.Message)"; return }
+        Test-HookPathReparsePoint -Root $root -Path (Join-Path $linkDir 'Foo.ps1') | Should -BeTrue
     }
 }
 
