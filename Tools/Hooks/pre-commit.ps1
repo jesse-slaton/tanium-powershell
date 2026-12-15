@@ -150,6 +150,13 @@ try {
                     $refused = $true
                     continue
                 }
+                # Re-check the index immediately before creating the sidecar, after the working copy
+                # and path checks, so a blob staged meanwhile is not paired with stale output.
+                if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                    Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
+                    $refused = $true
+                    continue
+                }
                 # CreateNew refuses any existing path, including a symbolic link, which WriteAllBytes
                 # would follow and so truncate whatever it points at (possibly the file itself).
                 $outputPath = "$workPath.formatted"
@@ -190,6 +197,7 @@ try {
                 continue
             }
             $changed = $false
+            $indexChanged = $false
             $linkIssue = $false
             $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             try {
@@ -213,9 +221,22 @@ try {
                         $changed = $true
                     }
                     else {
-                        $stream.SetLength(0)
-                        $stream.Write($fixedBytes, 0, $fixedBytes.Length)
-                        $stream.Flush()
+                        # Test seam: lets the tests stage a new blob while the exclusive handle is held.
+                        if ($env:TANIUM_HOOK_TEST_LOCK_BARRIER) {
+                            [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_LOCK_BARRIER).ready", '')
+                            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                            while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_LOCK_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
+                        }
+                        # The index entry must still hold the blob that was validated and formatted:
+                        # another process can stage a new blob before this handle is written.
+                        if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                            $indexChanged = $true
+                        }
+                        else {
+                            $stream.SetLength(0)
+                            $stream.Write($fixedBytes, 0, $fixedBytes.Length)
+                            $stream.Flush()
+                        }
                     }
                 }
             }
@@ -224,6 +245,11 @@ try {
             }
             if ($linkIssue) {
                 Write-HookError "pre-commit -Fix: $file is hard-linked (or its link count could not be verified); -Fix will not rewrite it in place, because another link may point outside the repository. Break the link, then re-run."
+                $refused = $true
+                continue
+            }
+            if ($indexChanged) {
+                Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
                 $refused = $true
                 continue
             }

@@ -45,6 +45,7 @@ BeforeAll {
         PROSE_LINT_SERVER = $env:PROSE_LINT_SERVER
         HTTP_PROXY = $env:HTTP_PROXY
         TANIUM_HOOK_TEST_BARRIER = $env:TANIUM_HOOK_TEST_BARRIER
+        TANIUM_HOOK_TEST_LOCK_BARRIER = $env:TANIUM_HOOK_TEST_LOCK_BARRIER
     }
     $script:GlobalConfig = Join-Path $TestDrive 'global.gitconfig'
     Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
@@ -120,6 +121,7 @@ exit 0
     # Default for every test: nothing real is ever reached. All three checks are absent.
     $env:TANIUM_HOOK_NO_PATH_LOOKUP = '1'
     $env:TANIUM_HOOK_TEST_BARRIER = $null
+    $env:TANIUM_HOOK_TEST_LOCK_BARRIER = $null
     $env:TYPOS_BIN = $null
     $env:MARKDOWNLINT_CLI2_BIN = $null
     $env:PROSE_TOOLING_DIR = $null
@@ -269,16 +271,17 @@ exit 0
     function script:Start-FixJob {
         # Starts -Fix in the background with the test barrier set, so a test can race the index or
         # working copy between the hook's checks and its write.
-        param ([string]$Repo, [string]$Barrier)
+        param ([string]$Repo, [string]$Barrier, [string]$LockBarrier = '')
         Start-Job -ScriptBlock {
-            param ($JobRepo, $JobBarrier)
+            param ($JobRepo, $JobBarrier, $JobLockBarrier)
             $ErrorActionPreference = 'Continue'
             $env:TANIUM_HOOK_TEST_BARRIER = $JobBarrier
+            if ($JobLockBarrier) { $env:TANIUM_HOOK_TEST_LOCK_BARRIER = $JobLockBarrier }
             Set-Location -LiteralPath $JobRepo
             $out = & pwsh -NoProfile -File 'Tools/Hooks/pre-commit.ps1' '-Fix' 2>&1
             $code = $LASTEXITCODE
             [pscustomobject]@{ Code = $code; Text = (($out | ForEach-Object { "$_" }) -join "`n") }
-        } -ArgumentList @($Repo, $Barrier)
+        } -ArgumentList @($Repo, $Barrier, $LockBarrier)
     }
 
     function script:Wait-HookBarrier {
@@ -687,6 +690,35 @@ Describe 'pre-commit hook' {
         $result.Text | Should -Match 'staged content changed'
         $result.Text | Should -Match 're-run'
         [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $newFormat
+    }
+
+    It '-Fix does not rewrite a Windows file when the staged blob changes after the lock is taken' {
+        if ($env:OS -ne 'Windows_NT') { Set-ItResult -Skipped -Because 'only Windows -Fix rewrites the working file in place'; return }
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $barrier = Join-Path $TestDrive ('lock-barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -LockBarrier $barrier
+        $result = $null
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Test-Path -LiteralPath "$barrier.ready" | Should -BeTrue
+            $newFormat = "function Get-Other{`nWrite-Output 2`n}`n"
+            $newBlob = Join-Path $TestDrive ('blob-' + [guid]::NewGuid().ToString('N') + '.txt')
+            [System.IO.File]::WriteAllBytes($newBlob, (ConvertTo-Bytes $newFormat))
+            $newSha = (Invoke-Git $script:Repo @('hash-object', '-w', $newBlob)).Text.Trim()
+            (Invoke-Git $script:Repo @('update-index', '--cacheinfo', "100644,$newSha,Foo.ps1")).Code | Should -Be 0
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 1
+        $result.Text | Should -Match 'staged content changed'
+        $result.Text | Should -Match 're-run'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $script:BadFormat
     }
 
     It '-Fix does not overwrite a working-copy edit saved during the run' {
