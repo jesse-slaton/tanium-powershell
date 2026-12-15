@@ -7,21 +7,29 @@
 # path or IP address that is not on the public-vendor / reserved-name allowlist. It reads the tree
 # only; the optional private list (TANIUM_PRIVATE_IDENTIFIERS_FILE) is not set in the gate.
 # The typos step (spelling, .typos.toml) and the markdownlint step (Markdown structure,
-# .markdownlint-cli2.jsonc, #193) run over the whole tree (the Markdown glob matches the extension in any case) and
-# are skipped when the tool is not installed; CI always runs them at the versions in
-# .lint-tools.toml. The grammar check
+# .markdownlint-cli2.jsonc, #193) run over the whole tree (the Markdown glob matches the
+# extension in any case); CI always runs them at the versions in .lint-tools.toml. typos is
+# skipped when it is not on PATH. The markdownlint step runs the locked copy from
+# `npm ci --prefix Tools/Lint`, as CI does, and is skipped when that copy is missing; a global
+# markdownlint-cli2 is not used, because it bypasses the lock file. The grammar check
 # (prose-tooling) is hook-only and not part of this gate.
+# weight: the machine cost units this gate takes when the gate pool is on
+# (~/.claude/gate-queue/config.toml); without it the gate would take the whole budget and run
+# alone. Measured 2026-12-15 on the 10-core dev Mac under its usual background load: the
+# steps run one at a time, Pester peaks at 2.75 cores (average 1.26, 95th percentile 1.39)
+# and no other step passes 2, so 3 covers the peak. Measure again if the suite changes shape.
 # NOT covered here: the Windows PowerShell 5.1 leg (CI covers it) and code coverage.
 # The pester step is not marked pure: Pester also picks up gitignored *.Tests.ps1 files
 # and the result depends on the installed pwsh, so a tree-keyed cached pass could be stale.
 
 [prep_pr]
+weight = 3
 steps = [
   { name = "pester", run = "pwsh -NoProfile -File ./Tools/Invoke-PesterGate.ps1", skip_if_absent = "pwsh" },
   { name = "characters", run = "pwsh -NoProfile -File ./Tools/Test-TrackedCharacters.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "identifiers", run = "pwsh -NoProfile -File ./Tools/Test-TrackedIdentifiers.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "patterns", run = "pwsh -NoProfile -File ./Tools/Test-ScriptPatterns.ps1", skip_if_absent = "pwsh", pure = true },
   { name = "typos", run = "typos --config .typos.toml --format brief", skip_if_absent = "typos", pure = true },
-  { name = "markdownlint", run = "markdownlint-cli2 \"**/*.[mM][dD]\"", skip_if_absent = "markdownlint-cli2", pure = true },
+  { name = "markdownlint", run = "Tools/Lint/node_modules/.bin/markdownlint-cli2 \"**/*.[mM][dD]\"", skip_if = "Tools/Lint/node_modules/.bin/markdownlint-cli2", pure = true },
   { name = "actionlint", run = "actionlint", skip_if_absent = "actionlint", pure = true },
 ]
