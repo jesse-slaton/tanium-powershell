@@ -38,9 +38,10 @@ extend-ignore-re = [
     "IMAGE_DLLCHARACTERISTICS_NO_SEH\\b",
     "does not use SEH\\.",
     # Verbatim winnt.h comment wording; both spellings are accepted variants. Anchored to the
-    # comment form so the same words elsewhere are still checked.
-    "#  Section is not cachable\\.",
-    "#  Section is writeable\\.",
+    # comment form and to the end of the line, so the same words elsewhere, or a longer
+    # comment, are still checked.
+    "(?m)#  Section is not cachable\\.\\r?$",
+    "(?m)#  Section is writeable\\.\\r?$",
     # Registry value name that machines already hold; renaming it would orphan the stored count.
     # Anchored to the quoted literal so a longer name or bare prose is still checked.
     "\"WmiRepairSucessCount\"",
