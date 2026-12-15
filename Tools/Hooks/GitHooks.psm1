@@ -52,20 +52,22 @@ function Get-HookRepoRoot {
     [CmdletBinding()]
     param ()
     $bytes = Invoke-GitRaw -Arguments @('rev-parse', '--show-toplevel')
-    [System.Text.Encoding]::UTF8.GetString($bytes).Trim()
+    # Remove only git's line terminator: a Unix checkout path may end in a space.
+    [System.Text.Encoding]::UTF8.GetString($bytes).TrimEnd([char[]]"`r`n")
 }
 
 function Get-StagedPowerShellFile {
     <#
     .SYNOPSIS
         Returns the repo-relative paths of staged (added, copied, modified, renamed) .ps1, .psm1
-        and .psd1 files.
+        and .psd1 files that are regular files in the index.
     #>
     [CmdletBinding()]
     param ()
-    $bytes = Invoke-GitRaw -Arguments @('diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z')
-    $names = [System.Text.Encoding]::UTF8.GetString($bytes) -split "`0" | Where-Object { $_ }
-    @($names | Where-Object { $_ -match '\.(ps1|psm1|psd1)$' })
+    # Regular files only: a submodule (160000) cannot be read as a blob and a symlink (120000)
+    # holds its link target, not script text. A symlink replaced by a regular file is 100644 here.
+    $changes = @(Get-StagedChange)
+    @($changes | Where-Object { $_.Mode -in '100644', '100755' -and $_.Path -match '\.(ps1|psm1|psd1)$' } | ForEach-Object { $_.Path })
 }
 
 function Get-StagedBlobBytes {
@@ -79,14 +81,17 @@ function Get-PinnedScriptAnalyzerVersion {
     <#
     .SYNOPSIS
         Reads the pinned PSScriptAnalyzer version from the default of the ScriptAnalyzerVersion
-        parameter in Tests/Install-TestDependencies.ps1, so the pin lives in one place.
+        parameter in Tests/Install-TestDependencies.ps1, so the pin lives in one place. The
+        staged copy is read, so the pin matches the commit being checked.
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$RepoRoot)
-    $path = Join-Path $RepoRoot 'Tests/Install-TestDependencies.ps1'
+    $path = 'Tests/Install-TestDependencies.ps1'
+    $text = Get-StagedConfigText -RepoRoot $RepoRoot -Path $path
+    if ($null -eq $text) { throw "Cannot read the pinned ScriptAnalyzerVersion: $path is missing." }
     $tokens = $null
     $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
     $param = $ast.ParamBlock.Parameters |
         Where-Object { $_.Name.VariablePath.UserPath -eq 'ScriptAnalyzerVersion' }
     $default = if ($param) { $param.DefaultValue }
@@ -116,13 +121,13 @@ function Import-PinnedScriptAnalyzer {
 function Get-HookFormatterSettings {
     <#
     .SYNOPSIS
-        Returns the Invoke-Formatter settings: the repo PSScriptAnalyzerSettings.psd1 path when
-        it exists (issue #44 owns it), otherwise an inline table of the four layout rules.
+        Returns the Invoke-Formatter settings: SettingsPath (the staged PSScriptAnalyzerSettings.psd1
+        from Export-StagedSettingsFile; issue #44 owns that file) when given, otherwise an inline table
+        of the four layout rules.
     #>
     [CmdletBinding()]
-    param ([Parameter(Mandatory)][string]$RepoRoot)
-    $file = Join-Path $RepoRoot 'PSScriptAnalyzerSettings.psd1'
-    if (Test-Path -LiteralPath $file) { return $file }
+    param ([Parameter(Mandatory)][string]$RepoRoot, [string]$SettingsPath)
+    if ($SettingsPath) { return $SettingsPath }
     @{
         IncludeRules = @('PSPlaceOpenBrace', 'PSPlaceCloseBrace', 'PSUseConsistentWhitespace', 'PSUseConsistentIndentation')
         Rules = @{
@@ -140,6 +145,37 @@ function ConvertFrom-HookBytes {
     param ([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
     $text = (New-Object System.Text.UTF8Encoding -ArgumentList $false).GetString($Bytes)
     if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text.Substring(1) } else { $text }
+}
+
+function Get-HookEncodingProblem {
+    <#
+    .SYNOPSIS
+        Returns why staged PowerShell bytes break the repo's encoding rule, or nothing if they pass.
+
+    .DESCRIPTION
+        A copy of Get-PowerShellEncodingProblem in Tests/TestHelpers.psm1 (the rule from issue
+        #34: no UTF-16, valid UTF-8 only, no control character other than tab, LF, FF and CR, and
+        a byte order mark whenever the text is not pure ASCII). The hook keeps its own copy so it
+        never loads test code from the working tree, which may differ from the commit being
+        checked. Tests/GitHooks.Tests.ps1 asserts that the two agree, so change both together.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes)
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) { return 'UTF-16LE byte order mark' }
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) { return 'UTF-16BE byte order mark' }
+    # Strict decoder: throws on invalid UTF-8 instead of substituting U+FFFD.
+    $strictUtf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false, $true
+    try { $text = $strictUtf8.GetString($Bytes) } catch [System.Text.DecoderFallbackException] { return 'not valid UTF-8 (UTF-16 without a byte order mark?)' }
+    # Bytes below 0x20, DEL and the C1 controls (U+0080 to U+009F); see the helper for details.
+    if ($text -match '[\x00-\x08\x0B\x0E-\x1F\x7F-\x9F]') {
+        return 'control character other than tab, LF, FF or CR (UTF-16 without a byte order mark?)'
+    }
+    # GetString keeps a leading BOM as U+FEFF; it is the marker, not content.
+    $hasBom = $Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF
+    $body = if ($hasBom) { $text.Substring(1) } else { $text }
+    if (-not $hasBom -and $body -match '[^\x00-\x7F]') {
+        return 'non-ASCII UTF-8 text without a byte order mark (Windows PowerShell 5.1 misreads it)'
+    }
 }
 
 function Get-StagedChange {
@@ -190,13 +226,48 @@ function Test-PathInHead {
     $bytes.Length -gt 0
 }
 
+function Get-StagedConfigText {
+    <#
+    .SYNOPSIS
+        Returns the staged text of a repo-relative configuration file. The hook checks the
+        commit being made, so a tracked file is read from the index, never from unstaged edits.
+        A file staged for deletion (in HEAD, not in the index) is $null. Only a file in neither
+        HEAD nor the index (untracked) is read from the working tree under RepoRoot.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Path)
+    $sha = Get-IndexEntrySha -Path $Path
+    if ($sha) { return ConvertFrom-HookBytes -Bytes (Get-BlobBytesBySha -Sha $sha) }
+    # Tracked in HEAD but not in the index: the commit deletes it, so it does not exist.
+    if (Test-PathInHead -Path $Path) { return $null }
+    $file = Join-Path $RepoRoot $Path
+    if (Test-Path -LiteralPath $file -PathType Leaf) { return ConvertFrom-HookBytes -Bytes ([System.IO.File]::ReadAllBytes($file)) }
+    $null
+}
+
+function Export-StagedSettingsFile {
+    <#
+    .SYNOPSIS
+        Writes the staged PSScriptAnalyzerSettings.psd1 (see Get-StagedConfigText) to a new
+        temporary .psd1 and returns its path, or $null when there is none. The caller deletes it.
+        A path, not a table: PSScriptAnalyzer 1.23 rejects some settings files passed as a table.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$RepoRoot)
+    $text = Get-StagedConfigText -RepoRoot $RepoRoot -Path 'PSScriptAnalyzerSettings.psd1'
+    if ($null -eq $text) { return $null }
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('tanium-hook-' + [guid]::NewGuid().ToString('N') + '.psd1')
+    [System.IO.File]::WriteAllText($temp, $text, (New-Object System.Text.UTF8Encoding -ArgumentList $false))
+    $temp
+}
+
 function Get-LintPin {
-    <# .SYNOPSIS Returns the pinned version of a tool from .lint-tools.toml, or $null. #>
+    <# .SYNOPSIS Returns the pinned version of a tool from the staged .lint-tools.toml, or $null. #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Tool)
-    $file = Join-Path $RepoRoot '.lint-tools.toml'
-    if (-not (Test-Path -LiteralPath $file)) { return $null }
-    $m = [regex]::Match([System.IO.File]::ReadAllText($file), '(?m)^\s*' + [regex]::Escape($Tool) + '\s*=\s*"([^"]+)"')
+    $text = Get-StagedConfigText -RepoRoot $RepoRoot -Path '.lint-tools.toml'
+    if ($null -eq $text) { return $null }
+    $m = [regex]::Match($text, '(?m)^\s*' + [regex]::Escape($Tool) + '\s*=\s*"([^"]+)"')
     if ($m.Success) { $m.Groups[1].Value }
 }
 
@@ -213,17 +284,24 @@ function Resolve-HookPath {
 function Find-HookTool {
     <#
     .SYNOPSIS
-        Finds a tool: the override variable when set, else PATH. Returns Path and Bad. A set
-        override that is not a file is Bad (a blocking error, never a silent skip).
+        Finds a tool: the override variable when set, else the first existing LocalPath (a
+        project-local install), else PATH. Returns Path and Bad. A set override that is not a
+        file is Bad (a blocking error, never a silent skip).
     #>
     [CmdletBinding()]
-    param ([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$EnvVar)
+    param ([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$EnvVar, [string[]]$LocalPath = @())
     $override = [System.Environment]::GetEnvironmentVariable($EnvVar)
     if ($override) {
         # Resolve now: the tool is started from a temporary folder, where a relative path breaks.
         $abs = Resolve-HookPath -Path $override -Leaf
         if ($abs) { return [pscustomobject]@{ Path = $abs; Bad = $null } }
         return [pscustomobject]@{ Path = $null; Bad = "$EnvVar is set to '$override', which is not a file" }
+    }
+    # A project-local install (npm ci in Tools/Lint) uses the lockfile and its overrides, so it
+    # wins over a global copy on PATH.
+    foreach ($candidate in $LocalPath) {
+        $abs = Resolve-HookPath -Path $candidate -Leaf
+        if ($abs) { return [pscustomobject]@{ Path = $abs; Bad = $null } }
     }
     # Test seam: the hook tests set this so a tool installed on the developer machine is never reached.
     if ($env:TANIUM_HOOK_NO_PATH_LOOKUP) { return [pscustomobject]@{ Path = $null; Bad = $null } }
@@ -247,19 +325,17 @@ function Invoke-HookTool {
     # default hashtable would merge them. On Windows the names are one variable, so the later
     # write simply repeats the same value.
     $savedEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]' -ArgumentList ([System.StringComparer]::Ordinal)
+    # One try covers setting the variables and entering the directory, so a failure in either
+    # (a variable that cannot be set partway, or a missing directory) still restores everything
+    # saved so far. Pop-Location runs only when Push-Location succeeded.
+    $pushed = $false
     try {
         foreach ($k in @($Env.Keys)) {
             $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k)
             [System.Environment]::SetEnvironmentVariable($k, $Env[$k])
         }
-    }
-    catch {
-        # Setting one failed partway: put back everything saved so far, then report it.
-        foreach ($k in @($savedEnv.Keys)) { [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k]) }
-        throw
-    }
-    Push-Location -LiteralPath $WorkingDirectory
-    try {
+        Push-Location -LiteralPath $WorkingDirectory
+        $pushed = $true
         $ErrorActionPreference = 'Continue'
         if ($env:OS -eq 'Windows_NT') { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false }
         try {
@@ -270,7 +346,7 @@ function Invoke-HookTool {
         catch { [pscustomobject]@{ Code = -1; Text = $_.Exception.Message } }
     }
     finally {
-        Pop-Location
+        if ($pushed) { Pop-Location }
         $ErrorActionPreference = $savedPref
         if ($env:OS -eq 'Windows_NT') { [Console]::OutputEncoding = $savedEncoding }
         foreach ($k in @($savedEnv.Keys)) { [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k]) }
@@ -288,8 +364,8 @@ function Get-LintToolPath {
     # that is set but missing, or a tool that will not run, blocks. A version that differs from
     # the pin prints a notice only.
     [CmdletBinding()]
-    param ([string]$Tool, [string]$EnvVar, [string]$Hint, [string]$RepoRoot, [string]$Root)
-    $found = Find-HookTool -Name $Tool -EnvVar $EnvVar
+    param ([string]$Tool, [string]$EnvVar, [string]$Hint, [string]$RepoRoot, [string]$Root, [string[]]$LocalPath = @())
+    $found = Find-HookTool -Name $Tool -EnvVar $EnvVar -LocalPath $LocalPath
     if ($found.Bad) { Write-HookNotice "$Tool cannot run: $($found.Bad)."; return [pscustomobject]@{ Path = $null; Blocked = $true } }
     if (-not $found.Path) {
         Write-HookNotice "$Tool not found; its check is skipped here (nothing blocks on it). Install: $Hint"
@@ -353,11 +429,26 @@ function Invoke-StagedLintCheck {
             $blocked = $true
             continue
         }
+        if ($env:OS -ne 'Windows_NT' -and $change.Path.Contains('\')) {
+            # On Unix Git treats a backslash as a literal name character, but a filesystem path
+            # built from it can map onto the slash path and overwrite its blob during export.
+            Write-HookNotice "staged path contains a backslash, which is ambiguous on this platform and cannot be checked: '$($change.Path)'. Rename it."
+            $blocked = $true
+            continue
+        }
         $bytes = Get-BlobBytesBySha -Sha $change.Sha
         # A UTF-16 byte order mark means text full of NUL bytes; test it before the NUL test.
         $utf16 = $bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))
         $head = [Math]::Min($bytes.Length, 8000)
-        if (-not $utf16 -and $head -gt 0 -and [System.Array]::IndexOf($bytes, [byte]0, 0, $head) -ge 0) { continue }
+        if (-not $utf16 -and $head -gt 0 -and [System.Array]::IndexOf($bytes, [byte]0, 0, $head) -ge 0) {
+            # A known text extension with NUL bytes is an unsupported encoding (for example
+            # BOM-less UTF-16), not a binary file to skip silently.
+            if ($change.Path -match '\.(md|markdown|mdx|txt|toml|json|jsonc|ya?ml|xml|ps1|psm1|psd1|ps1xml|sh|py|js|ts|css|html?|gitignore|editorconfig)$') {
+                Write-HookNotice "staged file '$($change.Path)' has a known text extension but looks binary (NUL bytes), an unsupported encoding. Save it as UTF-8."
+                $blocked = $true
+            }
+            continue
+        }
         $items.Add([pscustomobject]@{ Path = $change.Path; Bytes = $bytes })
     }
     if ($items.Count -eq 0) { return $blocked }
@@ -366,6 +457,19 @@ function Invoke-StagedLintCheck {
     $tree = Join-Path ([System.IO.Path]::GetTempPath()) ('tanium-hook-' + [guid]::NewGuid().ToString('N'))
     try {
         [void](New-Item -ItemType Directory -Path $tree)
+        if ($env:OS -ne 'Windows_NT') {
+            # Other local accounts must not be able to read the exported staged content. On
+            # Windows the per-user temp directory ACL already restricts access.
+            $unixModeType = 'System.IO.UnixFileMode' -as [type]
+            if ($unixModeType) {
+                $mode = [System.Enum]::Parse($unixModeType, 'UserRead, UserWrite, UserExecute')
+                [System.IO.File]::SetUnixFileMode($tree, $mode)
+            }
+            else {
+                & chmod '700' $tree
+                if ($LASTEXITCODE -ne 0) { throw "chmod 700 failed on $tree" }
+            }
+        }
         foreach ($item in $items) {
             $dest = Join-Path $tree $item.Path
             [void](New-Item -ItemType Directory -Path (Split-Path -Path $dest -Parent) -Force)
@@ -390,7 +494,8 @@ function Invoke-StagedLintCheck {
         elseif ($typos.Path) {
             $list = Join-Path ([System.IO.Path]::GetTempPath()) ('tanium-hook-' + [guid]::NewGuid().ToString('N') + '.txt')
             try {
-                [System.IO.File]::WriteAllText($list, (($items | ForEach-Object { $_.Path }) -join "`n") + "`n", (New-Object System.Text.UTF8Encoding -ArgumentList $false))
+                # './' prefix: a root file named '-' would otherwise be typos' stdin sentinel.
+                [System.IO.File]::WriteAllText($list, (($items | ForEach-Object { './' + $_.Path }) -join "`n") + "`n", (New-Object System.Text.UTF8Encoding -ArgumentList $false))
                 # With no .typos.toml in the staged state, run with the defaults and ignore any
                 # configuration file a parent of the temporary folder might hold.
                 $configArgs = @(if (Test-Path -LiteralPath (Join-Path $tree '.typos.toml')) { '--config'; '.typos.toml' } else { '--isolated' })
@@ -398,11 +503,21 @@ function Invoke-StagedLintCheck {
             }
             # Best-effort cleanup of the temporary list file; a leftover temp file must not fail the hook.
             finally { Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue }
-            if ($r.Code -ne 0) { Write-HookNotice 'typos found spelling problems in staged files:'; [Console]::Error.WriteLine($r.Text); $blocked = $true }
+            if ($r.Code -ne 0) {
+                Write-HookNotice 'typos found spelling problems in staged files:'
+                # Report the repository path, not the './' prefix used in the file list.
+                $typosText = ($r.Text -split "`n" | ForEach-Object { $_ -replace '^\./', '' }) -join "`n"
+                [Console]::Error.WriteLine($typosText)
+                $blocked = $true
+            }
         }
 
         if ($markdown.Count -gt 0) {
-            $mdl = Get-LintToolPath -Tool 'markdownlint-cli2' -EnvVar 'MARKDOWNLINT_CLI2_BIN' -Hint 'npm install --global markdownlint-cli2' -RepoRoot $RepoRoot -Root $tree
+            # The lockfile install in Tools/Lint carries the katex security override; a global
+            # npm install would not, so the hint points there.
+            $mdlBin = Join-Path $RepoRoot 'Tools/Lint/node_modules/.bin'
+            $mdlLocal = @(if ($env:OS -eq 'Windows_NT') { Join-Path $mdlBin 'markdownlint-cli2.cmd' } else { Join-Path $mdlBin 'markdownlint-cli2' })
+            $mdl = Get-LintToolPath -Tool 'markdownlint-cli2' -EnvVar 'MARKDOWNLINT_CLI2_BIN' -Hint 'npm ci --prefix Tools/Lint --ignore-scripts (needs Node.js 22 or later; installs the locked version)' -RepoRoot $RepoRoot -Root $tree -LocalPath $mdlLocal
             if ($mdl.Blocked) { $blocked = $true }
             elseif ($mdl.Path) {
                 # The tree holds only staged files, so the glob lints exactly the staged Markdown
@@ -479,5 +594,5 @@ function Invoke-StagedLintCheck {
 
 Export-ModuleMember -Function Get-HookBypassText, Invoke-GitRaw, Get-HookRepoRoot, Get-StagedPowerShellFile,
 Get-StagedBlobBytes, Get-PinnedScriptAnalyzerVersion, Import-PinnedScriptAnalyzer,
-Get-HookFormatterSettings, ConvertFrom-HookBytes, Get-StagedChange, Get-LintPin, Find-HookTool,
+Get-HookFormatterSettings, Get-StagedConfigText, Export-StagedSettingsFile, ConvertFrom-HookBytes, Get-HookEncodingProblem, Get-StagedChange, Get-LintPin, Find-HookTool,
 Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntrySha, Test-PathInHead, Resolve-HookPath, Get-LintToolPath, Test-LocalProseServer

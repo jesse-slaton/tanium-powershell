@@ -322,9 +322,6 @@
     'Tools/Hooks/pre-push.ps1' = @{
         'silentlycontinue-comment' = 2
     }
-    'Tools/Install-GitHooks.ps1' = @{
-        'shouldprocess-try' = 3
-    }
     'Tools/Test-TrackedCharacters.ps1' = @{
         'silentlycontinue-comment' = 1
     }

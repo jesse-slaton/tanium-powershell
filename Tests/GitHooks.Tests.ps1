@@ -44,6 +44,7 @@ BeforeAll {
         TANIUM_HOOK_NO_PATH_LOOKUP = $env:TANIUM_HOOK_NO_PATH_LOOKUP
         PROSE_LINT_SERVER = $env:PROSE_LINT_SERVER
         HTTP_PROXY = $env:HTTP_PROXY
+        TANIUM_HOOK_TEST_BARRIER = $env:TANIUM_HOOK_TEST_BARRIER
     }
     $script:GlobalConfig = Join-Path $TestDrive 'global.gitconfig'
     Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
@@ -62,6 +63,11 @@ BeforeAll {
     [void](New-Item -ItemType Directory -Path $script:StubDir)
     [System.IO.File]::WriteAllText((Join-Path $script:StubDir 'typos.ps1'), @'
 if ($args -contains '--version') { 'typos-cli 1.53.0'; exit 0 }
+if ($env:OS -ne 'Windows_NT') {
+    $modeText = & stat -c '%a' . 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $modeText) { $modeText = & stat -f '%Lp' . 2>$null }
+    if ($modeText) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-tree-mode.txt'), [string]@($modeText)[0]) }
+}
 $list = $args[[array]::IndexOf($args, '--file-list') + 1]
 [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-args.txt'), ($args -join '|'))
 [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-list.txt'), [System.IO.File]::ReadAllText($list))
@@ -69,6 +75,7 @@ $cfg = Join-Path (Get-Location).Path '.typos.toml'
 if (Test-Path -LiteralPath $cfg) { [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'typos-config.txt'), [System.IO.File]::ReadAllText($cfg)) }
 $bad = $false
 foreach ($f in [System.IO.File]::ReadAllLines($list)) {
+    if ($f -eq '-') { '-:1:1: error: stdin is not a path'; exit 2 }
     if ($f -and ([System.IO.File]::ReadAllText((Join-Path (Get-Location).Path $f)) -match 'MISSPELLED')) { "${f}:1:1: error: MISSPELLED flagged"; $bad = $true }
 }
 if ($bad) { exit 2 }
@@ -106,12 +113,13 @@ exit 0
         $env:PROSE_TOOLING_PYTHON = Join-Path $script:StubDir 'python.ps1'
         $env:STUB_PROSE_EXIT = $null
         $env:PROSE_LINT_SERVER = $null
-        foreach ($f in 'prose-args.txt', 'prose-env.txt', 'typos-args.txt', 'typos-list.txt', 'typos-config.txt', 'mdl-args.txt', 'mdl-config.txt') {
+        foreach ($f in 'prose-args.txt', 'prose-env.txt', 'typos-args.txt', 'typos-list.txt', 'typos-config.txt', 'typos-tree-mode.txt', 'mdl-args.txt', 'mdl-config.txt') {
             if (Test-Path -LiteralPath (Join-Path $script:StubDir $f)) { Remove-Item -LiteralPath (Join-Path $script:StubDir $f) }
         }
     }
     # Default for every test: nothing real is ever reached. All three checks are absent.
     $env:TANIUM_HOOK_NO_PATH_LOOKUP = '1'
+    $env:TANIUM_HOOK_TEST_BARRIER = $null
     $env:TYPOS_BIN = $null
     $env:MARKDOWNLINT_CLI2_BIN = $null
     $env:PROSE_TOOLING_DIR = $null
@@ -189,6 +197,7 @@ exit 0
     }
 
     function script:New-HookRepo {
+        param ([string]$SourceRoot = $script:SourceRoot)
         $script:RepoCounter++
         $repo = Join-Path $TestDrive "repo$($script:RepoCounter)"
         [void](New-Item -ItemType Directory -Path $repo)
@@ -196,9 +205,13 @@ exit 0
         [void](Invoke-Git $repo @('config', 'user.email', 'test@example.invalid'))
         [void](Invoke-Git $repo @('config', 'user.name', 'Hook Test'))
         [void](New-Item -ItemType Directory -Path (Join-Path $repo 'Tests'))
-        Copy-Item -LiteralPath (Join-Path $script:SourceRoot 'Tools') -Destination $repo -Recurse
+        Copy-Item -LiteralPath (Join-Path $SourceRoot 'Tools') -Destination $repo -Recurse
+        # A local npm ci in the source tree must not reach the hook under test: it finds
+        # Tools/Lint/node_modules before PATH, so a real markdownlint-cli2 would run.
+        $copiedModules = Join-Path $repo 'Tools/Lint/node_modules'
+        if (Test-Path -LiteralPath $copiedModules) { Remove-Item -LiteralPath $copiedModules -Recurse -Force }
         foreach ($f in 'TestHelpers.psm1', 'Install-TestDependencies.ps1') {
-            Copy-Item -LiteralPath (Join-Path $script:SourceRoot "Tests/$f") -Destination (Join-Path $repo 'Tests')
+            Copy-Item -LiteralPath (Join-Path $SourceRoot "Tests/$f") -Destination (Join-Path $repo 'Tests')
         }
         $repo
     }
@@ -208,12 +221,45 @@ exit 0
         Invoke-Native -Command 'pwsh' -Arguments (@('-NoProfile', '-File', (Join-Path $Repo 'Tools/Install-GitHooks.ps1')) + $Extra)
     }
 
+    function script:Complete-FixOutput {
+        # -Fix rewrites in place on Windows; on macOS and Linux it writes <file>.formatted and
+        # leaves the file alone. Move that output into place, as the user is told to.
+        param ([string]$Repo, [string]$Name)
+        if ($env:OS -eq 'Windows_NT') { return }
+        $path = Join-Path $Repo $Name
+        Move-Item -LiteralPath "$path.formatted" -Destination $path -Force
+    }
+
     function script:Invoke-FixCommand {
         # Runs the printed fix command from the repository top, as a user would.
         param ([string]$Repo)
         Push-Location -LiteralPath $Repo
         try { Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', 'Tools/Hooks/pre-commit.ps1', '-Fix') }
         finally { Pop-Location }
+    }
+
+    function script:Start-FixJob {
+        # Starts -Fix in the background with the test barrier set, so a test can race the index or
+        # working copy between the hook's checks and its write.
+        param ([string]$Repo, [string]$Barrier)
+        Start-Job -ScriptBlock {
+            param ($JobRepo, $JobBarrier)
+            $ErrorActionPreference = 'Continue'
+            $env:TANIUM_HOOK_TEST_BARRIER = $JobBarrier
+            Set-Location -LiteralPath $JobRepo
+            $out = & pwsh -NoProfile -File 'Tools/Hooks/pre-commit.ps1' '-Fix' 2>&1
+            $code = $LASTEXITCODE
+            [pscustomobject]@{ Code = $code; Text = (($out | ForEach-Object { "$_" }) -join "`n") }
+        } -ArgumentList @($Repo, $Barrier)
+    }
+
+    function script:Wait-HookBarrier {
+        param ([string]$Barrier, [object]$Job)
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath "$Barrier.ready") -and [DateTime]::UtcNow -lt $deadline) {
+            if ($Job.State -ne 'Running' -and $Job.State -ne 'NotStarted') { break }
+            Start-Sleep -Milliseconds 50
+        }
     }
 
     function script:Write-RepoFile {
@@ -255,7 +301,9 @@ Describe 'Install-GitHooks.ps1' {
             $text | Should -Not -Match "`r"
             $text | Should -Match "Tools/Hooks/$name\.ps1"
             if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
-                ([System.IO.File]::GetUnixFileMode($hook) -band [System.IO.UnixFileMode]::UserExecute) | Should -Not -Be 0
+                # sh test -x, not File.GetUnixFileMode: that API arrived in .NET 7 and PowerShell 7.2 runs on .NET 6.
+                $check = Invoke-Native -Command 'sh' -Arguments @('-c', 'test -x "$1"', 'sh', $hook)
+                $check.Code | Should -Be 0
             }
         }
     }
@@ -287,8 +335,81 @@ Describe 'Install-GitHooks.ps1' {
         $r.Text | Should -Match 'already exists'
         [System.IO.File]::ReadAllText($hook) | Should -Be "#!/bin/sh`nexit 0`n"
         (Install-Hooks $repo @('-Force')).Code | Should -Be 0
-        @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.bak-*').Count | Should -Be 1
+        $backups = @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.bak-*')
+        $backups.Count | Should -Be 1
+        [System.IO.File]::ReadAllText($backups[0].FullName) | Should -Be "#!/bin/sh`nexit 0`n"
         [System.IO.File]::ReadAllText($hook) | Should -Match 'tanium-powershell hook shim'
+    }
+
+    It '-Force with confirmation declined leaves the original hook untouched' {
+        $repo = New-HookRepo
+        $hook = Join-Path $repo '.git/hooks/pre-commit'
+        [System.IO.File]::WriteAllText($hook, "#!/bin/sh`nexit 0`n")
+        $installer = Join-Path $repo 'Tools/Install-GitHooks.ps1'
+        # One answer per hook: decline pre-commit, then decline pre-push.
+        $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $installer, '-Force', '-Confirm') -InputText "n`nn`n"
+        $r.Code | Should -Be 0
+        [System.IO.File]::ReadAllText($hook) | Should -Be "#!/bin/sh`nexit 0`n"
+        @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.bak-*').Count | Should -Be 0
+        @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.new-*').Count | Should -Be 0
+    }
+
+    It '-Force confirms backup and replacement as one operation' {
+        $repo = New-HookRepo
+        $hook = Join-Path $repo '.git/hooks/pre-commit'
+        [System.IO.File]::WriteAllText($hook, "#!/bin/sh`nexit 0`n")
+        $installer = Join-Path $repo 'Tools/Install-GitHooks.ps1'
+        # Accept the pre-commit prompt, then answer no to anything else: a nested cmdlet prompt
+        # (for the folder, the backup copy or the cleanup) would take one of these and skip the
+        # backup. The second expected prompt is the pre-push hook's own, declined here.
+        $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $installer, '-Force', '-Confirm') -InputText ("y`n" + ("n`n" * 6))
+        $r.Code | Should -Be 0
+        # Windows does not write the prompt to redirected output; there the outcome checks
+        # below catch an extra prompt, because it would take one of the answers meant for a hook.
+        if ($env:OS -ne 'Windows_NT') {
+            ([regex]::Matches($r.Text, 'Are you sure you want to perform this action\?')).Count | Should -Be 2
+        }
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
+        [System.IO.File]::ReadAllText($hook) | Should -Match 'tanium-powershell hook shim'
+        $backups = @(Get-ChildItem -LiteralPath (Join-Path $repo '.git/hooks') -Filter 'pre-commit.bak-*')
+        $backups.Count | Should -Be 1
+        [System.IO.File]::ReadAllText($backups[0].FullName) | Should -Be "#!/bin/sh`nexit 0`n"
+    }
+
+    It 'skips with a notice in a checkout that predates the hook script' {
+        $repo = New-HookRepo
+        (Install-Hooks $repo).Code | Should -Be 0
+        Remove-Item -LiteralPath (Join-Path $repo 'Tools/Hooks/pre-commit.ps1')
+        Write-RepoFile $repo 'a.txt' (ConvertTo-Bytes "plain`n")
+        [void](Invoke-Git $repo @('add', 'a.txt'))
+        $r = Invoke-Git $repo @('commit', '-q', '-m', 'old checkout')
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'predates the hook'
+    }
+
+    It 'installs when native command errors are errors and core.hooksPath is unset' {
+        $repo = New-HookRepo
+        $installer = Join-Path $repo 'Tools/Install-GitHooks.ps1'
+        $escaped = $installer.Replace("'", "''")
+        $command = "`$PSNativeCommandUseErrorActionPreference = `$true; & '$escaped'"
+        $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-Command', $command)
+        $r.Code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-commit') | Should -BeTrue
+    }
+
+    It '-Uninstall -Confirm asks once per managed shim' {
+        $repo = New-HookRepo
+        (Install-Hooks $repo).Code | Should -Be 0
+        $installer = Join-Path $repo 'Tools/Install-GitHooks.ps1'
+        $r = Invoke-Native -Command 'pwsh' -Arguments @('-NoProfile', '-File', $installer, '-Uninstall', '-Confirm') -InputText ("y`ny`n" + ("n`n" * 4))
+        $r.Code | Should -Be 0
+        # Windows does not write the prompt to redirected output; there the outcome checks
+        # below catch an extra prompt, because it would take one of the answers meant for a hook.
+        if ($env:OS -ne 'Windows_NT') {
+            ([regex]::Matches($r.Text, 'Are you sure you want to perform this action\?')).Count | Should -Be 2
+        }
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-commit') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
     }
 
     It '-Uninstall removes only managed shims' {
@@ -358,7 +479,8 @@ Describe 'Install-GitHooks.ps1' {
                 $beforeLocal = (Invoke-Git $repo @('config', '--local', '--list')).Text
                 $r = Install-Hooks $repo
                 $r.Code | Should -Be 0
-                $r.Text | Should -Match 'core.hooksPath is set'
+                $r.Text | Should -Match 'core\.hooksPath is set'
+                $r.Text | Should -Match 'git configuration is unchanged'
                 (Invoke-Git $repo @('config', '--show-origin', '--get-all', 'core.hooksPath')).Text | Should -Be $before
                 (Invoke-Git $repo @('config', '--local', '--list')).Text | Should -Be $beforeLocal
 
@@ -390,8 +512,17 @@ Describe 'pre-commit hook' {
 
         $fix = Invoke-FixCommand $script:Repo
         $LASTEXITCODE | Should -Be 0
-        ($fix -join "`n") | Should -Match 'reformatted Sensors/Foo\.ps1'
-        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Sensors/Foo.ps1')) | Should -Be $script:GoodFormat
+        $fooPath = Join-Path $script:Repo 'Sensors/Foo.ps1'
+        if ($env:OS -eq 'Windows_NT') {
+            ($fix -join "`n") | Should -Match 'reformatted Sensors/Foo\.ps1'
+        }
+        else {
+            ($fix -join "`n") | Should -Match 'wrote the formatted Sensors/Foo\.ps1 to Sensors/Foo\.ps1\.formatted'
+            [System.IO.File]::ReadAllText($fooPath) | Should -Be $script:BadFormat
+            [System.IO.File]::ReadAllText("$fooPath.formatted") | Should -Be $script:GoodFormat
+        }
+        Complete-FixOutput -Repo $script:Repo -Name 'Sensors/Foo.ps1'
+        [System.IO.File]::ReadAllText($fooPath) | Should -Be $script:GoodFormat
         [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
         (Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')).Code | Should -Be 0
     }
@@ -415,6 +546,37 @@ Describe 'pre-commit hook' {
         Write-RepoFile $script:Repo 'Sensors/Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
         [void](Invoke-Git $script:Repo @('add', 'Sensors/Foo.ps1'))
         (Invoke-Git $script:Repo @('commit', '-q', '-m', 'add foo')).Code | Should -Be 0
+    }
+
+    It 'keeps a trailing space in the checkout path' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'a Windows path cannot end in a space'; return }
+        $repo = New-HookRepo
+        $spaced = "$repo "
+        Move-Item -LiteralPath $repo -Destination $spaced
+        (Install-Hooks $spaced).Code | Should -Be 0
+        Write-RepoFile $spaced 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $spaced @('add', 'Foo.ps1'))
+        (Invoke-Git $spaced @('commit', '-q', '-m', 'spaced')).Code | Should -Be 0
+    }
+
+    It 'skips symlinks and submodules named like PowerShell files' {
+        Write-RepoFile $script:Repo 'clean.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        # Invalid UTF-8: the encoding check would refuse this blob if it read it.
+        $badPath = Join-Path $script:Repo 'badblob.bin'
+        [System.IO.File]::WriteAllBytes($badPath, [byte[]]@(0xC3, 0x28))
+        $badSha = (Invoke-Git $script:Repo @('hash-object', '-w', 'badblob.bin')).Text.Trim()
+        Remove-Item -LiteralPath $badPath
+        $subSha = (Invoke-Git $script:Repo @('hash-object', '-w', 'clean.ps1')).Text.Trim()
+        $addLink = Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "120000,$badSha,link.ps1")
+        $addLink.Code | Should -Be 0
+        $addSub = Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "160000,$subSha,vendor.ps1")
+        $addSub.Code | Should -Be 0
+        [void](Invoke-Git $script:Repo @('add', 'clean.ps1'))
+        $modes = (Invoke-Git $script:Repo @('ls-files', '--stage', '--', 'link.ps1', 'vendor.ps1', 'clean.ps1')).Text
+        $modes | Should -Match '(?m)^120000 [0-9a-f]+ 0\tlink\.ps1'
+        $modes | Should -Match '(?m)^160000 [0-9a-f]+ 0\tvendor\.ps1'
+        $modes | Should -Match '(?m)^100644 [0-9a-f]+ 0\tclean\.ps1'
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'modes')).Code | Should -Be 0
     }
 
     It 'passes without checking when only non-PowerShell files are staged' {
@@ -463,6 +625,85 @@ Describe 'pre-commit hook' {
         [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be ($script:BadFormat + "# more`n")
     }
 
+    It '-Fix stops when the staged blob changes during the run' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $barrier = Join-Path $TestDrive ('barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -Barrier $barrier
+        $result = $null
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Test-Path -LiteralPath "$barrier.ready" | Should -BeTrue
+            $newFormat = "function Get-Other{`nWrite-Output 2`n}`n"
+            Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $newFormat)
+            [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 1
+        $result.Text | Should -Match 'staged content changed'
+        $result.Text | Should -Match 're-run'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $newFormat
+    }
+
+    It '-Fix does not overwrite a working-copy edit saved during the run' {
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $barrier = Join-Path $TestDrive ('barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -Barrier $barrier
+        $result = $null
+        $edited = "# concurrent edit`n"
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Test-Path -LiteralPath "$barrier.ready" | Should -BeTrue
+            Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $edited)
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 1
+        $result.Text | Should -Match 'Foo\.ps1'
+        $result.Text | Should -Match 'changed during -Fix'
+        $result.Text | Should -Match 're-run'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $edited
+        Test-Path -LiteralPath (Join-Path $script:Repo 'Foo.ps1.formatted') | Should -BeFalse
+    }
+
+    It '-Fix refuses an existing .formatted path, even a link to the file, on macOS and Linux' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows rewrites the file in place and writes no .formatted file'; return }
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $path = Join-Path $script:Repo 'Foo.ps1'
+        # A link named Foo.ps1.formatted that points at Foo.ps1: following it would truncate the file.
+        [void](New-Item -ItemType SymbolicLink -Path "$path.formatted" -Target $path)
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'Foo\.ps1\.formatted already exists'
+        [System.IO.File]::ReadAllText($path) | Should -Be $script:BadFormat
+    }
+
+    It '-Fix refuses a staged PowerShell path containing a backslash on Unix' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'a backslash is a path separator on Windows'; return }
+        $name = 'Bad\File.ps1'
+        $path = [System.IO.Path]::Combine($script:Repo, $name)
+        [System.IO.File]::WriteAllBytes($path, (ConvertTo-Bytes $script:BadFormat))
+        $add = Invoke-Git $script:Repo @('add', '--', $name)
+        $add.Code | Should -Be 0
+        $fix = Invoke-FixCommand $script:Repo
+        $fix.Code | Should -Be 1
+        $fix.Text | Should -Match 'backslash'
+        [System.IO.File]::ReadAllText($path) | Should -Be $script:BadFormat
+    }
+
     It '-Fix exits 1 when a problem it cannot repair remains' {
         # A BOM-less non-ASCII file is an encoding problem: -Fix rewrites formatting only.
         $bytes = ConvertTo-Bytes "function Get-Thing {`n    Write-Output 'caf$([char]0x00E9)'`n}`n"
@@ -483,6 +724,161 @@ Describe 'pre-commit hook' {
         $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
         $r.Code | Should -Not -Be 0
         $r.Text | Should -Match 'PSScriptAnalyzer 0\.0\.1 is not installed'
+    }
+}
+
+Describe 'pre-commit reads its configuration from the index' {
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        (Install-Hooks $script:Repo).Code | Should -Be 0
+    }
+
+    It 'uses the staged analyzer pin, not an unstaged edit' {
+        # Track the file (committed, so it is not itself a staged change to check), then edit it.
+        [void](Invoke-Git $script:Repo @('add', 'Tests/Install-TestDependencies.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '--no-verify', '-m', 'deps')).Code | Should -Be 0
+        $deps = Join-Path $script:Repo 'Tests/Install-TestDependencies.ps1'
+        $text = [System.IO.File]::ReadAllText($deps) -replace "\[version\]\`$ScriptAnalyzerVersion = '[0-9.]+'", "[version]`$ScriptAnalyzerVersion = '0.0.1'"
+        [System.IO.File]::WriteAllText($deps, $text)
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $r.Code | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Not -Match '0\.0\.1'
+    }
+
+    It 'treats a tracked analyzer pin file staged for deletion as missing' {
+        [void](Invoke-Git $script:Repo @('add', 'Tests/Install-TestDependencies.ps1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '--no-verify', '-m', 'deps')).Code | Should -Be 0
+        # Staged for deletion, with the working copy kept: the commit has no pin file.
+        (Invoke-Git $script:Repo @('rm', '-q', '--cached', 'Tests/Install-TestDependencies.ps1')).Code | Should -Be 0
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'Install-TestDependencies\.ps1 is missing'
+    }
+
+    It 'uses the staged analyzer settings, not an unstaged edit' {
+        $settings = Join-Path $script:Repo 'PSScriptAnalyzerSettings.psd1'
+        [System.IO.File]::WriteAllText($settings, "@{ Severity = @('Error') }`n")
+        [void](Invoke-Git $script:Repo @('add', 'PSScriptAnalyzerSettings.psd1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '--no-verify', '-m', 'settings')).Code | Should -Be 0
+        # An unstaged edit that is not even valid data must not be read.
+        [System.IO.File]::WriteAllText($settings, "@{ this is not data`n")
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $before = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter 'tanium-hook-*.psd1').Count
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $r.Code | Should -Be 0 -Because $r.Text
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter 'tanium-hook-*.psd1').Count | Should -Be $before
+    }
+
+    It 'uses the staged tool pins, not an unstaged edit' {
+        $pins = Join-Path $script:Repo '.lint-tools.toml'
+        [System.IO.File]::WriteAllText($pins, "typos = `"1.53.0`"`n")
+        [void](Invoke-Git $script:Repo @('add', '.lint-tools.toml'))
+        [System.IO.File]::WriteAllText($pins, "typos = `"9.9.9`"`n")
+        # The stub typos reports 1.53.0: the staged pin matches it, the unstaged one would not.
+        Use-StubTools
+        try {
+            $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'pins')
+        }
+        finally {
+            $env:TYPOS_BIN = $null
+            $env:MARKDOWNLINT_CLI2_BIN = $null
+            $env:PROSE_TOOLING_DIR = $null
+            $env:PROSE_TOOLING_PYTHON = $null
+        }
+        $r.Code | Should -Be 0 -Because $r.Text
+        Test-Path -LiteralPath (Join-Path $script:StubDir 'typos-args.txt') | Should -BeTrue
+        $r.Text | Should -Not -Match 'pins 9\.9\.9'
+    }
+}
+
+Describe 'pre-commit encoding check does not depend on the test helpers' {
+    BeforeEach {
+        $script:Repo = New-HookRepo
+        (Install-Hooks $script:Repo).Code | Should -Be 0
+        # Track the helper (committed, so it is not itself a new staged file), as in the real repo.
+        [void](Invoke-Git $script:Repo @('add', 'Tests/TestHelpers.psm1'))
+        (Invoke-Git $script:Repo @('commit', '-q', '--no-verify', '-m', 'helpers')).Code | Should -Be 0
+        $script:Utf16 = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes($script:GoodFormat)
+    }
+
+    It 'ignores a staged change to Get-PowerShellEncodingProblem' {
+        # The staged helper (also the working copy) now passes every file with a sentinel reason.
+        $helper = Join-Path -Path $script:Repo -ChildPath 'Tests/TestHelpers.psm1'
+        $line = "    if (`$Bytes.Length -ge 2 -and `$Bytes[0] -eq 0xFF -and `$Bytes[1] -eq 0xFE) { return 'UTF-16LE byte order mark' }"
+        $text = [System.IO.File]::ReadAllText($helper)
+        $text.Contains($line) | Should -BeTrue
+        [System.IO.File]::WriteAllText($helper, $text.Replace($line, "    return 'HELPER-SENTINEL'`n$line"))
+        [void](Invoke-Git $script:Repo @('add', 'Tests/TestHelpers.psm1'))
+        Write-RepoFile -Repo $script:Repo -Name 'u16.ps1' -Bytes $script:Utf16
+        [void](Invoke-Git $script:Repo @('add', 'u16.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'u16\.ps1: encoding: UTF-16LE byte order mark'
+        $r.Text | Should -Not -Match 'HELPER-SENTINEL'
+    }
+
+    It 'checks the same way when the helper is staged for deletion, kept or removed in the working tree' {
+        (Invoke-Git $script:Repo @('rm', '-q', '--cached', 'Tests/TestHelpers.psm1')).Code | Should -Be 0
+        Write-RepoFile -Repo $script:Repo -Name 'u16.ps1' -Bytes $script:Utf16
+        Write-RepoFile -Repo $script:Repo -Name 'Foo.ps1' -Bytes (ConvertTo-Bytes $script:GoodFormat)
+        [void](Invoke-Git $script:Repo @('add', 'u16.ps1', 'Foo.ps1'))
+        $kept = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $kept.Code | Should -Not -Be 0
+        $kept.Text | Should -Match 'u16\.ps1: encoding: UTF-16LE byte order mark'
+
+        Remove-Item -LiteralPath (Join-Path -Path $script:Repo -ChildPath 'Tests/TestHelpers.psm1')
+        $removed = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $removed.Code | Should -Not -Be 0
+        $removed.Text | Should -Match 'u16\.ps1: encoding: UTF-16LE byte order mark'
+        $removed.Text | Should -Not -Match 'TestHelpers'
+
+        # With the bad file unstaged, the rest of the commit passes without the helper.
+        (Invoke-Git $script:Repo @('rm', '-q', '--cached', 'u16.ps1')).Code | Should -Be 0
+        $clean = Invoke-Git $script:Repo @('commit', '-q', '-m', 'x')
+        $clean.Code | Should -Be 0 -Because $clean.Text
+    }
+}
+
+Describe 'Get-HookEncodingProblem matches Get-PowerShellEncodingProblem' {
+    # The hook keeps its own copy of the encoding rule so it never loads test code; this keeps the
+    # two copies from drifting apart.
+    BeforeAll {
+        Import-Module -Name (Join-Path -Path $script:SourceRoot -ChildPath 'Tools/Hooks/GitHooks.psm1') -Force
+        Import-Module -Name (Join-Path -Path $script:SourceRoot -ChildPath 'Tests/TestHelpers.psm1') -Force
+    }
+
+    It 'agrees on <Case>' -TestCases @(
+        @{ Case = 'an empty file'; Hex = '' }
+        @{ Case = 'pure ASCII with tab, CR, LF and FF'; Hex = '57 72 69 74 65 09 0D 0A 0C' }
+        @{ Case = 'only a UTF-8 BOM'; Hex = 'EF BB BF' }
+        @{ Case = 'ASCII with a UTF-8 BOM'; Hex = 'EF BB BF 41 0A' }
+        @{ Case = 'non-ASCII UTF-8 without a BOM'; Hex = '63 61 66 C3 A9 0A' }
+        @{ Case = 'non-ASCII UTF-8 with a BOM'; Hex = 'EF BB BF 63 61 66 C3 A9 0A' }
+        @{ Case = 'a four-byte UTF-8 character'; Hex = 'F0 9F 98 80' }
+        @{ Case = 'U+00A0, just past the C1 range'; Hex = '41 C2 A0 42' }
+        @{ Case = 'UTF-16LE with a BOM'; Hex = 'FF FE 41 00' }
+        @{ Case = 'UTF-16BE with a BOM'; Hex = 'FE FF 00 41' }
+        @{ Case = 'a lone 0xFF byte'; Hex = 'FF' }
+        @{ Case = 'BOM-less UTF-16LE text'; Hex = '70 00 61 00 72 00' }
+        @{ Case = 'a truncated multi-byte sequence'; Hex = '41 C3' }
+        @{ Case = 'an invalid continuation byte'; Hex = '41 C3 28' }
+        @{ Case = 'an overlong encoding'; Hex = 'C0 AF' }
+        @{ Case = 'an encoded surrogate'; Hex = 'ED A0 80' }
+        @{ Case = 'a NUL byte'; Hex = '41 00 42' }
+        @{ Case = 'a vertical tab'; Hex = '41 0B 42' }
+        @{ Case = 'a DEL byte'; Hex = '41 7F 42' }
+        @{ Case = 'the C1 control U+0085'; Hex = 'EF BB BF 41 C2 85 42' }
+        @{ Case = 'the C1 control U+009F'; Hex = '41 C2 9F' }
+    ) {
+        $bytes = [byte[]]@(if ($Hex) { $Hex -split ' ' | ForEach-Object { [System.Convert]::ToByte($_, 16) } })
+        $expected = Get-PowerShellEncodingProblem -Bytes $bytes
+        $actual = Get-HookEncodingProblem -Bytes $bytes
+        $actual | Should -BeExactly $expected
     }
 }
 
@@ -573,6 +969,46 @@ Describe 'pre-commit spelling, Markdown and grammar checks' {
         $r.Text | Should -Match ([regex]::Escape($name) + ':1:1')
     }
 
+    It 'passes a root file named - as ./-, not stdin' {
+        Write-RepoFile $script:Repo '-' (ConvertTo-Bytes "# Clean`n")
+        [void](Invoke-Git $script:Repo @('add', '--', '-'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'dash file')
+        $r.Code | Should -Be 0
+        $list = [System.IO.File]::ReadAllText((Join-Path $script:StubDir 'typos-list.txt'))
+        $list | Should -Match '(?m)^\./-$'
+    }
+
+    It 'blocks BOM-less UTF-16 Markdown as an unsupported encoding' {
+        $bytes = [System.Text.Encoding]::Unicode.GetBytes("# U`n`nclean`n")
+        Write-RepoFile $script:Repo 'bomless16.md' $bytes
+        [void](Invoke-Git $script:Repo @('add', 'bomless16.md'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'bomless utf16')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'bomless16\.md'
+        $r.Text | Should -Match 'unsupported encoding'
+    }
+
+    It 'blocks a staged path containing a backslash on Unix' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'a backslash is a path separator on Windows'; return }
+        $name = 'docs\guide.md'
+        [System.IO.File]::WriteAllBytes([System.IO.Path]::Combine($script:Repo, $name), (ConvertTo-Bytes "# G`n`nclean`n"))
+        (Invoke-Git $script:Repo @('add', '--', $name)).Code | Should -Be 0
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'backslash')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'backslash'
+        $r.Text | Should -Match ([regex]::Escape($name))
+    }
+
+    It 'exports staged content into an owner-only temporary directory' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows restricts the per-user temp directory with ACLs'; return }
+        Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nclean`n")
+        [void](Invoke-Git $script:Repo @('add', 'a.md'))
+        (Invoke-Git $script:Repo @('commit', '-q', '-m', 'mode')).Code | Should -Be 0
+        $modeFile = Join-Path $script:StubDir 'typos-tree-mode.txt'
+        Test-Path -LiteralPath $modeFile | Should -BeTrue
+        [System.IO.File]::ReadAllText($modeFile).Trim() | Should -Be '700'
+    }
+
     It 'skips a missing typos with a visible notice and does not fail' {
         $env:TYPOS_BIN = $null
         Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "# A`n`nMISSPELLED`n")
@@ -589,6 +1025,35 @@ Describe 'pre-commit spelling, Markdown and grammar checks' {
         $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'no mdl')
         $r.Code | Should -Be 0
         $r.Text | Should -Match 'markdownlint-cli2 not found; its check is skipped here'
+    }
+
+    It 'never reaches a markdownlint-cli2 that npm installed in the source checkout' {
+        # A source tree under $TestDrive stands in for a checkout where `npm ci --prefix Tools/Lint`
+        # ran, so nothing is written to the real worktree. Its fake tool records any call.
+        $source = Join-Path -Path $TestDrive -ChildPath "npm-source$($script:RepoCounter)"
+        [void](New-Item -ItemType Directory -Path (Join-Path -Path $source -ChildPath 'Tests') -Force)
+        Copy-Item -LiteralPath (Join-Path -Path $script:SourceRoot -ChildPath 'Tools') -Destination $source -Recurse
+        foreach ($f in 'TestHelpers.psm1', 'Install-TestDependencies.ps1') {
+            Copy-Item -LiteralPath (Join-Path -Path $script:SourceRoot -ChildPath "Tests/$f") -Destination (Join-Path -Path $source -ChildPath 'Tests')
+        }
+        $bin = Join-Path -Path $source -ChildPath 'Tools/Lint/node_modules/.bin'
+        [void](New-Item -ItemType Directory -Path $bin -Force)
+        $marker = Join-Path -Path $TestDrive -ChildPath "npm-tool-used$($script:RepoCounter).txt"
+        $unixTool = Join-Path -Path $bin -ChildPath 'markdownlint-cli2'
+        [System.IO.File]::WriteAllText($unixTool, "#!/bin/sh`necho used > '$marker'`necho 'markdownlint-cli2 v0.24.2'`nexit 1`n")
+        if ($env:OS -ne 'Windows_NT') { Set-Executable -Path $unixTool }
+        [System.IO.File]::WriteAllText((Join-Path -Path $bin -ChildPath 'markdownlint-cli2.cmd'), "@echo used> `"$marker`"`r`n@echo markdownlint-cli2 v0.24.2`r`n@exit /b 1`r`n")
+
+        $repo = New-HookRepo -SourceRoot $source
+        Test-Path -LiteralPath (Join-Path -Path $repo -ChildPath 'Tools/Lint/node_modules') | Should -BeFalse
+        (Install-Hooks $repo).Code | Should -Be 0
+        $env:MARKDOWNLINT_CLI2_BIN = $null
+        Write-RepoFile -Repo $repo -Name 'a.md' -Bytes (ConvertTo-Bytes "# A`n`nBROKEN-MD`n")
+        [void](Invoke-Git $repo @('add', 'a.md'))
+        $r = Invoke-Git $repo @('commit', '-q', '-m', 'no mdl')
+        $r.Code | Should -Be 0 -Because $r.Text
+        $r.Text | Should -Match 'markdownlint-cli2 not found; its check is skipped here'
+        Test-Path -LiteralPath $marker | Should -BeFalse
     }
 
     It 'prints a notice when a local tool differs from the pinned version' {
@@ -732,8 +1197,13 @@ Describe 'pre-commit spelling, Markdown and grammar checks' {
         Write-RepoFile $script:Repo 'blob.txt' (ConvertTo-Bytes "MISSPELLED`n")
         $sha = (Invoke-Git $script:Repo @('hash-object', '-w', 'blob.txt')).Text.Trim()
         Remove-Item -LiteralPath (Join-Path $script:Repo 'blob.txt')
-        [void](Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "120000,$sha,sym.md"))
-        [void](Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "160000,$sha,sub"))
+        $addLink = Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "120000,$sha,sym.md")
+        $addLink.Code | Should -Be 0
+        $addSub = Invoke-Git $script:Repo @('update-index', '--add', '--cacheinfo', "160000,$sha,sub")
+        $addSub.Code | Should -Be 0
+        $modes = (Invoke-Git $script:Repo @('ls-files', '--stage', '--', 'sym.md', 'sub')).Text
+        $modes | Should -Match '(?m)^120000 [0-9a-f]+ 0\tsym\.md'
+        $modes | Should -Match '(?m)^160000 [0-9a-f]+ 0\tsub'
         Write-RepoFile $script:Repo 'bin.dat' ([byte[]]@(0, 1, 2) + [System.Text.Encoding]::ASCII.GetBytes('MISSPELLED'))
         [void](Invoke-Git $script:Repo @('add', 'real.md', 'bin.dat'))
         $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'skips')
@@ -866,10 +1336,35 @@ Describe 'pre-commit spelling, Markdown and grammar checks' {
         Write-RepoFile $script:Repo 'a.md' (ConvertTo-Bytes "MISSPELLED`n")
         [void](Invoke-Git $script:Repo @('add', 'Foo.ps1', 'a.md'))
         $before = (Invoke-Git $script:Repo @('diff', '--cached', '--name-status')).Text
+        $beforeBlobs = (Invoke-Git $script:Repo @('ls-files', '--stage', '--', 'Foo.ps1', 'a.md')).Text
         $fix = Invoke-FixCommand $script:Repo
         $fix.Code | Should -Be 0
         $fix.Text | Should -Not -Match 'typos'
         (Invoke-Git $script:Repo @('diff', '--cached', '--name-status')).Text | Should -Be $before
+        (Invoke-Git $script:Repo @('ls-files', '--stage', '--', 'Foo.ps1', 'a.md')).Text | Should -Be $beforeBlobs
+    }
+}
+
+Describe 'Find-HookTool' {
+    BeforeAll {
+        Import-Module -Name (Join-Path $script:SourceRoot 'Tools/Hooks/GitHooks.psm1') -Force
+    }
+
+    It 'prefers a project-local install over PATH and ignores a missing one' {
+        $local = Join-Path $TestDrive 'node_modules/.bin/markdownlint-cli2'
+        [void](New-Item -ItemType Directory -Path (Split-Path -Path $local -Parent) -Force)
+        [System.IO.File]::WriteAllText($local, "stub`n")
+        $missing = Join-Path $TestDrive 'absent/markdownlint-cli2'
+        $saved = $env:TANIUM_TEST_UNSET_TOOL_VAR
+        try {
+            $env:TANIUM_TEST_UNSET_TOOL_VAR = $null
+            $found = Find-HookTool -Name 'markdownlint-cli2' -EnvVar 'TANIUM_TEST_UNSET_TOOL_VAR' -LocalPath @($missing, $local)
+            $found.Bad | Should -BeNullOrEmpty
+            $found.Path | Should -Be (Resolve-Path -LiteralPath $local).ProviderPath
+        }
+        finally {
+            $env:TANIUM_TEST_UNSET_TOOL_VAR = $saved
+        }
     }
 }
 
@@ -918,6 +1413,18 @@ Describe 'Invoke-HookTool environment handling' {
             $table.Add('TANIUM_HOOK_ENVTEST', 'changed')
             $table.Add('BAD=NAME', 'x')
             { Invoke-HookTool -Exe 'pwsh' -Arguments @('-NoProfile', '-Command', '1') -WorkingDirectory $TestDrive -Env $table } | Should -Throw
+            [Environment]::GetEnvironmentVariable('TANIUM_HOOK_ENVTEST') | Should -Be 'before'
+        }
+        finally { [Environment]::SetEnvironmentVariable('TANIUM_HOOK_ENVTEST', $null) }
+    }
+
+    It 'restores environment overrides when the working directory cannot be entered' {
+        [Environment]::SetEnvironmentVariable('TANIUM_HOOK_ENVTEST', 'before')
+        try {
+            $table = New-Object System.Collections.Specialized.OrderedDictionary
+            $table.Add('TANIUM_HOOK_ENVTEST', 'changed')
+            $missing = Join-Path $TestDrive 'no-such-working-dir'
+            { Invoke-HookTool -Exe 'pwsh' -Arguments @('-NoProfile', '-Command', '1') -WorkingDirectory $missing -Env $table -ErrorAction Stop } | Should -Throw
             [Environment]::GetEnvironmentVariable('TANIUM_HOOK_ENVTEST') | Should -Be 'before'
         }
         finally { [Environment]::SetEnvironmentVariable('TANIUM_HOOK_ENVTEST', $null) }

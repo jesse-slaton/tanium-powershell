@@ -49,6 +49,9 @@ directories.
 
 ## Prerequisites
 
+- Optional, for the Markdown check in the [git hooks](#git-hooks): Node.js 22 or later (with npm),
+  which the pinned `markdownlint-cli2` requires.
+
 ### Required PowerShell Modules
 
 ```powershell
@@ -102,17 +105,25 @@ pwsh -NoProfile -File Tools/Install-GitHooks.ps1
 
 The installer writes two small shims into the clone's hooks directory
 (`git rev-parse --git-common-dir`, so linked worktrees work). It never writes git
-configuration and never sets `core.hooksPath`. It refuses to overwrite a hook it did not
-write unless you pass `-Force` (the old hook is backed up). `-Uninstall` removes only its own
-shims. The logic lives in `Tools/Hooks/` and updates with the repository.
+configuration and never sets `core.hooksPath`; when a `core.hooksPath` is already in effect, it
+prints a notice and leaves git configuration unchanged, while still writing the shims to the
+common hooks directory (git runs them only if the configured hooks path chains to that
+directory). It refuses to overwrite a hook it did not write unless you pass `-Force`, which
+copies the old hook to a backup and then replaces it in one atomic step, so the old hook stays
+active until the new shim is ready; `-Confirm` asks once per hook. `-Uninstall` removes only
+its own shims. A checkout that predates a hook script skips that hook with a notice. The logic
+lives in `Tools/Hooks/` and updates with the repository.
 
 - **pre-commit** checks the staged `.ps1`, `.psm1` and `.psd1` files: the encoding rule
-  (`Get-PowerShellEncodingProblem` in `Tests/TestHelpers.psm1`), formatting with
+  (the same rule as `Get-PowerShellEncodingProblem` in `Tests/TestHelpers.psm1`; the hook keeps
+  its own copy in `Tools/Hooks/GitHooks.psm1`, so it never loads test code), formatting with
   `Invoke-Formatter` (the layout rules from `PSScriptAnalyzerSettings.psd1` when that file
   exists, otherwise the four layout rules: braces, whitespace, 4-space indentation) and
   PSScriptAnalyzer at Error severity. It takes about a second on a small commit and does
   nothing (for the PowerShell checks) when no PowerShell file is staged. On a formatting failure run
-  `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files.
+  `pwsh -NoProfile -File Tools/Hooks/pre-commit.ps1 -Fix`, then `git add` the files. On
+  Windows `-Fix` rewrites each file in place; on macOS and Linux it leaves the file unchanged
+  and writes `<file>.formatted` beside it, for you to review and move over the file first.
 - **pre-commit text checks** run on every commit that stages text, including a docs-only one,
   before the PowerShell early exit. They judge the staged content, and messages show repository
   paths.
@@ -124,8 +135,10 @@ shims. The logic lives in `Tools/Hooks/` and updates with the repository.
     A `TYPOS_BIN` or `MARKDOWNLINT_CLI2_BIN` override that names a missing file blocks instead.
     CI pins the versions in `.lint-tools.toml` (typos by checksum, markdownlint-cli2 through the
     committed `Tools/Lint/package-lock.json`), and the hook notes a local version that differs.
-    Install `typos` from <https://github.com/crate-ci/typos> and `markdownlint-cli2` with
-    `npm install --global markdownlint-cli2`.
+    Install `typos` from <https://github.com/crate-ci/typos>, and the pinned `markdownlint-cli2`
+    with `npm ci --prefix Tools/Lint --ignore-scripts`, as CI does; it needs Node.js 22 or later
+    (its `engines` requirement). That install uses the lockfile and its security overrides, and
+    the hook finds it there before any copy on `PATH`; a global npm install skips both.
   - The hook exports only the root `.markdownlint-cli2.jsonc` and root `.gitignore`, so nested
     Markdown configs and nested ignore files are not applied by the hook. CI and the gate run
     markdownlint-cli2 over the whole tree, so they do apply them.

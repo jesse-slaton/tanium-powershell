@@ -12,8 +12,11 @@
     pull) its local LanguageTool container.
 
 .PARAMETER Fix
-    Rewrites the working-tree copy of each file whose formatting differs, then tells you to
-    git add it. Refuses a file whose working copy differs from its staged content. Never stages.
+    Repairs the formatting of each file whose formatting differs, then tells you to git add it.
+    On Windows it rewrites the working-tree copy in place under an exclusive lock. On macOS and
+    Linux, where that lock is only advisory, it leaves the file unchanged and writes the
+    formatted text to <file>.formatted for you to review and move over the file. Refuses a file
+    whose working copy differs from its staged content, or changes during the run. Never stages.
 #>
 [CmdletBinding()]
 param ([switch]$Fix)
@@ -22,6 +25,8 @@ $ErrorActionPreference = 'Stop'
 
 function Write-HookError { param ([string]$Message) [Console]::Error.WriteLine($Message) }
 
+# Set before the try: under strict mode the finally block reads it on every exit path.
+$stagedSettingsFile = $null
 try {
     Import-Module -Name (Join-Path $PSScriptRoot 'GitHooks.psm1') -Force
     $root = Get-HookRepoRoot
@@ -38,19 +43,26 @@ try {
         exit 0
     }
 
-    $helpers = Join-Path $root 'Tests/TestHelpers.psm1'
-    if (-not (Test-Path -LiteralPath $helpers)) { throw "Missing $helpers (owns the encoding rule)." }
-    Import-Module -Name $helpers -Force
     Import-PinnedScriptAnalyzer -RepoRoot $root
-    $settings = Get-HookFormatterSettings -RepoRoot $root
-    $analyzerSettings = Join-Path $root 'PSScriptAnalyzerSettings.psd1'
-    $useAnalyzerSettings = Test-Path -LiteralPath $analyzerSettings
+    # The staged settings, not the working-tree file: the hook checks the commit being made.
+    $stagedSettingsFile = Export-StagedSettingsFile -RepoRoot $root
+    $settings = Get-HookFormatterSettings -RepoRoot $root -SettingsPath $stagedSettingsFile
+    $analyzerSettings = $stagedSettingsFile
+    $useAnalyzerSettings = [bool]$stagedSettingsFile
 
     $problems = New-Object System.Collections.Generic.List[string]
     $unformatted = New-Object System.Collections.Generic.List[string]
+    $validatedShas = New-Object 'System.Collections.Generic.Dictionary[string,string]' -ArgumentList ([System.StringComparer]::Ordinal)
     foreach ($file in $files) {
-        $bytes = Get-StagedBlobBytes -Path $file
-        $encoding = Get-PowerShellEncodingProblem -Bytes $bytes
+        $sha = Get-IndexEntrySha -Path $file
+        if (-not $sha) {
+            $problems.Add("  ${file}: no longer staged")
+            continue
+        }
+        # Read the blob by the index entry's id, and keep that id for the -Fix write check.
+        $bytes = Get-BlobBytesBySha -Sha $sha
+        $validatedShas[$file] = $sha
+        $encoding = Get-HookEncodingProblem -Bytes $bytes
         if ($encoding) {
             # Formatting a file with a broken encoding is meaningless, so skip the other checks.
             $problems.Add("  ${file}: encoding: $encoding")
@@ -79,7 +91,13 @@ try {
         $unfixable = @($problems | Where-Object { $_ -notmatch 'formatting differs from Invoke-Formatter' })
         $refused = $false
         foreach ($file in $unformatted) {
-            $staged = Get-StagedBlobBytes -Path $file
+            if ($env:OS -ne 'Windows_NT' -and $file.Contains('\')) {
+                Write-HookError "pre-commit -Fix: $file has a backslash in its path, which is ambiguous on this platform; rename it before rewriting."
+                $refused = $true
+                continue
+            }
+            $validatedSha = $validatedShas[$file]
+            $staged = Get-BlobBytesBySha -Sha $validatedSha
             $workPath = Join-Path $root $file
             if (-not (Test-Path -LiteralPath $workPath -PathType Leaf)) {
                 # Staged and then deleted from the working tree: nothing to rewrite.
@@ -95,7 +113,75 @@ try {
             }
             $hasBom = $staged.Length -ge 3 -and $staged[0] -eq 0xEF -and $staged[1] -eq 0xBB -and $staged[2] -eq 0xBF
             $fixed = Invoke-Formatter -ScriptDefinition (ConvertFrom-HookBytes -Bytes $staged) -Settings $settings
-            [System.IO.File]::WriteAllText((Join-Path $root $file), $fixed, (New-Object System.Text.UTF8Encoding -ArgumentList $hasBom))
+            # Test seam: lets the tests pause between validation/formatting and the final checks.
+            if ($env:TANIUM_HOOK_TEST_BARRIER) {
+                [System.IO.File]::WriteAllText("$($env:TANIUM_HOOK_TEST_BARRIER).ready", '')
+                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                while (-not (Test-Path -LiteralPath "$($env:TANIUM_HOOK_TEST_BARRIER).go") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 25 }
+            }
+            # The index entry must still hold the blob that was validated and formatted.
+            if ((Get-IndexEntrySha -Path $file) -ne $validatedSha) {
+                Write-HookError "pre-commit -Fix: staged content changed for $file; re-run -Fix."
+                $refused = $true
+                continue
+            }
+            $encoding = New-Object System.Text.UTF8Encoding -ArgumentList $hasBom
+            $fixedBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($fixed))
+            if ($env:OS -ne 'Windows_NT') {
+                # On macOS and Linux a FileShare.None lock is advisory, so an editor saving in place
+                # between the check and a rewrite could lose its edit. Leave the working file alone
+                # and write the formatted text beside it for the user to review and move.
+                $currentWork = [System.IO.File]::ReadAllBytes($workPath)
+                if (-not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
+                    Write-HookError "pre-commit -Fix: $file changed during -Fix; re-run -Fix."
+                    $refused = $true
+                    continue
+                }
+                # CreateNew refuses any existing path, including a symbolic link, which WriteAllBytes
+                # would follow and so truncate whatever it points at (possibly the file itself).
+                $outputPath = "$workPath.formatted"
+                try {
+                    $output = [System.IO.File]::Open($outputPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                }
+                catch [System.IO.IOException] {
+                    Write-HookError "pre-commit -Fix: $file.formatted already exists; move or delete it, then re-run -Fix."
+                    $refused = $true
+                    continue
+                }
+                try { $output.Write($fixedBytes, 0, $fixedBytes.Length) }
+                finally { $output.Dispose() }
+                Write-HookError "pre-commit -Fix: wrote the formatted $file to $file.formatted and left $file unchanged (on this platform a rewrite could lose an editor's concurrent save). Review it, move it over $file, then git add $file."
+                continue
+            }
+            # Windows: compare and write through one handle opened with FileShare.None, which denies
+            # every other open, so a concurrent save fails instead of being overwritten.
+            $changed = $false
+            $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            try {
+                $currentWork = [byte[]]::new($stream.Length)
+                $read = 0
+                while ($read -lt $currentWork.Length) {
+                    $n = $stream.Read($currentWork, $read, $currentWork.Length - $read)
+                    if ($n -le 0) { break }
+                    $read += $n
+                }
+                if ($read -ne $currentWork.Length -or -not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
+                    $changed = $true
+                }
+                else {
+                    $stream.SetLength(0)
+                    $stream.Write($fixedBytes, 0, $fixedBytes.Length)
+                    $stream.Flush()
+                }
+            }
+            finally {
+                $stream.Dispose()
+            }
+            if ($changed) {
+                Write-HookError "pre-commit -Fix: $file changed during -Fix; re-run -Fix."
+                $refused = $true
+                continue
+            }
             Write-HookError "pre-commit -Fix: reformatted $file (now: git add $file)"
         }
         if ($refused -or $unfixable.Count -gt 0) {
@@ -130,4 +216,12 @@ catch {
     Write-HookError "pre-commit: hook failed: $($_.Exception.Message)"
     Write-HookError (Get-HookBypassText -Hook commit)
     exit 1
+}
+finally {
+    # Best-effort cleanup of the staged settings copy; a leftover temp file must not fail the hook.
+    # .NET, not Remove-Item: a top-level cmdlet state change would need ShouldProcess.
+    if ($stagedSettingsFile) {
+        try { [System.IO.File]::Delete($stagedSettingsFile) }
+        catch { Write-HookError "pre-commit: could not delete the temporary settings file ${stagedSettingsFile}: $($_.Exception.Message)" }
+    }
 }
