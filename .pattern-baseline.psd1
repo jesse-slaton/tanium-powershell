@@ -273,7 +273,7 @@
     }
     'Tests/GitHooks.Tests.ps1' = @{
         'literal-path' = 1
-        'silentlycontinue-comment' = 5
+        'silentlycontinue-comment' = 3
     }
     'Tests/IdentifierPolicy.Tests.ps1' = @{
         'silentlycontinue-comment' = 3

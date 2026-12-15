@@ -65,7 +65,7 @@ exec pwsh -NoProfile -NonInteractive -File "$script" "$@"
 
 $gitOut = & git -C $repoRoot rev-parse --path-format=absolute --git-common-dir 2>&1
 if ($LASTEXITCODE -ne 0) { throw "Not a git repository ($repoRoot): $gitOut" }
-$hooksDir = Join-Path ([string]$gitOut).Trim() 'hooks'
+$hooksDir = Join-Path ([string]$gitOut -replace '\r?\n\z', '') 'hooks'
 
 # Read-only look at an effective hooksPath, to warn that git may not reach the shims.
 # git config --get exits 1 when the key is unset, which is normal, not an error, even when

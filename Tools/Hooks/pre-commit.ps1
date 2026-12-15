@@ -143,6 +143,13 @@ try {
                     $refused = $true
                     continue
                 }
+                # A sidecar under a symlinked directory would be written outside the repository:
+                # CreateNew guards the file name, not a link in a parent. Refuse as Windows does.
+                if (Test-HookPathReparsePoint -Root $root -Path $workPath) {
+                    Write-HookError "pre-commit -Fix: $file is a symbolic link or junction (or sits under one); -Fix will not rewrite it. Fix it by hand, then re-run."
+                    $refused = $true
+                    continue
+                }
                 # CreateNew refuses any existing path, including a symbolic link, which WriteAllBytes
                 # would follow and so truncate whatever it points at (possibly the file itself).
                 $outputPath = "$workPath.formatted"
@@ -156,6 +163,22 @@ try {
                 }
                 try { $output.Write($fixedBytes, 0, $fixedBytes.Length) }
                 finally { $output.Dispose() }
+                # The README tells the user to move the sidecar over the original, so keep the
+                # source's Unix mode: the default 0644 would silently drop an executable bit.
+                $unixModeType = 'System.IO.UnixFileMode' -as [type]
+                if ($unixModeType) {
+                    [System.IO.File]::SetUnixFileMode($outputPath, [System.IO.File]::GetUnixFileMode($workPath))
+                }
+                else {
+                    # PowerShell 7.2 runs on .NET 6, which has no UnixFileMode; read the mode with
+                    # stat (GNU form, then the BSD form macOS uses) and apply it with chmod.
+                    $modeText = & stat '-c' '%a' $workPath 2>$null
+                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { $modeText = & stat '-f' '%Lp' $workPath 2>$null }
+                    $modeText = [string]@($modeText)[0]
+                    if ($LASTEXITCODE -ne 0 -or -not $modeText) { throw "could not read the Unix mode of ${workPath} to preserve it on ${outputPath}" }
+                    & chmod $modeText $outputPath
+                    if ($LASTEXITCODE -ne 0) { throw "chmod $modeText failed on $outputPath" }
+                }
                 Write-HookError "pre-commit -Fix: wrote the formatted $file to $file.formatted and left $file unchanged (on this platform a rewrite could lose an editor's concurrent save). Review it, move it over $file, then git add $file."
                 continue
             }
@@ -167,26 +190,42 @@ try {
                 continue
             }
             $changed = $false
+            $linkIssue = $false
             $stream = [System.IO.File]::Open($workPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             try {
-                $currentWork = [byte[]]::new($stream.Length)
-                $read = 0
-                while ($read -lt $currentWork.Length) {
-                    $n = $stream.Read($currentWork, $read, $currentWork.Length - $read)
-                    if ($n -le 0) { break }
-                    $read += $n
-                }
-                if ($read -ne $currentWork.Length -or -not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
-                    $changed = $true
+                # One link is a plain file. A second link may point outside the repository, so
+                # rewriting this inode would mutate that file too; an unreadable count blocks too.
+                $linkCount = $null
+                try { $linkCount = Get-HookFileLinkCount -Handle $stream.SafeFileHandle }
+                catch { $linkCount = $null }
+                if ($linkCount -ne 1) {
+                    $linkIssue = $true
                 }
                 else {
-                    $stream.SetLength(0)
-                    $stream.Write($fixedBytes, 0, $fixedBytes.Length)
-                    $stream.Flush()
+                    $currentWork = [byte[]]::new($stream.Length)
+                    $read = 0
+                    while ($read -lt $currentWork.Length) {
+                        $n = $stream.Read($currentWork, $read, $currentWork.Length - $read)
+                        if ($n -le 0) { break }
+                        $read += $n
+                    }
+                    if ($read -ne $currentWork.Length -or -not [System.Linq.Enumerable]::SequenceEqual([byte[]]$work, [byte[]]$currentWork)) {
+                        $changed = $true
+                    }
+                    else {
+                        $stream.SetLength(0)
+                        $stream.Write($fixedBytes, 0, $fixedBytes.Length)
+                        $stream.Flush()
+                    }
                 }
             }
             finally {
                 $stream.Dispose()
+            }
+            if ($linkIssue) {
+                Write-HookError "pre-commit -Fix: $file is hard-linked (or its link count could not be verified); -Fix will not rewrite it in place, because another link may point outside the repository. Break the link, then re-run."
+                $refused = $true
+                continue
             }
             if ($changed) {
                 Write-HookError "pre-commit -Fix: $file changed during -Fix; re-run -Fix."

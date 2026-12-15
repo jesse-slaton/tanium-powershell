@@ -52,8 +52,9 @@ function Get-HookRepoRoot {
     [CmdletBinding()]
     param ()
     $bytes = Invoke-GitRaw -Arguments @('rev-parse', '--show-toplevel')
-    # Remove only git's line terminator: a Unix checkout path may end in a space.
-    [System.Text.Encoding]::UTF8.GetString($bytes).TrimEnd([char[]]"`r`n")
+    # Remove exactly one final CRLF or LF, not every trailing CR or LF: a Unix checkout path may
+    # itself end in a carriage return, and trimming the whole set would truncate it.
+    [System.Text.Encoding]::UTF8.GetString($bytes) -replace '\r?\n\z', ''
 }
 
 function Get-StagedPowerShellFile {
@@ -202,6 +203,22 @@ function Get-BlobBytesBySha {
     Invoke-GitRaw -Arguments @('cat-file', 'blob', $Sha)
 }
 
+function Get-IndexEntry {
+    <#
+    .SYNOPSIS
+        Returns Path, Mode and Sha for the index entry of a path, or $null when the path is not
+        in the index. A real git failure throws; only "not in the index" is an empty answer.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Path)
+    $bytes = Invoke-GitRaw -Arguments @('--literal-pathspecs', 'ls-files', '--stage', '-z', '--', $Path)
+    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+    $m = [regex]::Match($text, '^(\d+) ([0-9a-f]+) \d\t')
+    if ($m.Success) {
+        [pscustomobject]@{ Path = $Path; Mode = $m.Groups[1].Value; Sha = $m.Groups[2].Value }
+    }
+}
+
 function Get-IndexEntrySha {
     <#
     .SYNOPSIS
@@ -210,10 +227,32 @@ function Get-IndexEntrySha {
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$Path)
-    $bytes = Invoke-GitRaw -Arguments @('--literal-pathspecs', 'ls-files', '--stage', '-z', '--', $Path)
-    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
-    $m = [regex]::Match($text, '^\d+ ([0-9a-f]+) \d\t')
-    if ($m.Success) { $m.Groups[1].Value }
+    $entry = Get-IndexEntry -Path $Path
+    if ($entry) { $entry.Sha }
+}
+
+function Get-RegularIndexEntry {
+    <#
+    .SYNOPSIS
+        Returns the index entry for a path, and throws when that entry is not a regular file.
+
+    .DESCRIPTION
+        A configuration path must be a regular file in the index: a symbolic link (120000) stores
+        its link target and a submodule (160000) is not a blob, so reading either as configuration
+        would check something other than the staged tree. Only 100644 and 100755 are regular.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)][string]$Path)
+    $entry = Get-IndexEntry -Path $Path
+    if ($entry -and $entry.Mode -notin '100644', '100755') {
+        $description = switch ($entry.Mode) {
+            '120000' { 'a symbolic link' }
+            '160000' { 'a submodule (git link)' }
+            default { "mode $($entry.Mode)" }
+        }
+        throw "Cannot read configuration '$Path' from the index: the entry is $description, not a regular file. Stage a regular file instead of a symbolic link or submodule."
+    }
+    $entry
 }
 
 function Test-PathInHead {
@@ -236,8 +275,8 @@ function Get-StagedConfigText {
     #>
     [CmdletBinding()]
     param ([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Path)
-    $sha = Get-IndexEntrySha -Path $Path
-    if ($sha) { return ConvertFrom-HookBytes -Bytes (Get-BlobBytesBySha -Sha $sha) }
+    $entry = Get-RegularIndexEntry -Path $Path
+    if ($entry) { return ConvertFrom-HookBytes -Bytes (Get-BlobBytesBySha -Sha $entry.Sha) }
     # Tracked in HEAD but not in the index: the commit deletes it, so it does not exist.
     if (Test-PathInHead -Path $Path) { return $null }
     $file = Join-Path $RepoRoot $Path
@@ -310,6 +349,90 @@ function Test-HookPathReparsePoint {
         if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
     }
     $false
+}
+
+function Get-HookFileLinkCount {
+    <#
+    .SYNOPSIS
+        Returns the number of hard links to a file, or $null when the platform cannot report it.
+
+    .DESCRIPTION
+        A FileInfo in PowerShell 7 has no link count, so Windows asks GetFileInformationByHandle
+        for NumberOfLinks, either on a handle the caller already opened (the race-free form used
+        by pre-commit -Fix) or on one opened here. macOS and Linux answer through stat(1) in the
+        platform's dialect. The pre-commit -Fix in-place rewrite refuses when the count is not
+        exactly 1, so an unreadable count blocks there instead of being treated as safe.
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param (
+        [Parameter(Mandatory, ParameterSetName = 'Path')][string]$Path,
+        [Parameter(Mandatory, ParameterSetName = 'Handle')][Microsoft.Win32.SafeHandles.SafeFileHandle]$Handle
+    )
+    if ($env:OS -eq 'Windows_NT') {
+        if (-not ('TaniumHook.FileLinkInfo' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace TaniumHook
+{
+    public static class FileLinkInfo
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ByHandleFileInformation
+        {
+            public uint FileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+            public uint VolumeSerialNumber;
+            public uint FileSizeHigh;
+            public uint FileSizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation information);
+
+        public static int GetLinkCount(SafeFileHandle handle)
+        {
+            ByHandleFileInformation information;
+            if (!GetFileInformationByHandle(handle, out information))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return checked((int)information.NumberOfLinks);
+        }
+    }
+}
+'@
+        }
+        if ($PSCmdlet.ParameterSetName -eq 'Handle') {
+            return [TaniumHook.FileLinkInfo]::GetLinkCount($Handle)
+        }
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        try { return [TaniumHook.FileLinkInfo]::GetLinkCount($stream.SafeFileHandle) }
+        finally { $stream.Dispose() }
+    }
+    if ($PSCmdlet.ParameterSetName -eq 'Handle') {
+        throw 'Get-HookFileLinkCount: counting links on an open handle is supported on Windows only.'
+    }
+    # A missing stat is not an error; the caller refuses an unknown link count.
+    $stat = Get-Command -Name stat -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $stat) { return $null }
+    # GNU stat first (Linux), then the BSD form (macOS); the wrong one exits non-zero.
+    $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-c', '%h', $Path) -WorkingDirectory (Get-Location).ProviderPath
+    if ($result.Code -ne 0) {
+        $result = Invoke-HookTool -Exe $stat.Source -Arguments @('-f', '%l', $Path) -WorkingDirectory (Get-Location).ProviderPath
+    }
+    $count = 0
+    if ($result.Code -eq 0 -and [int]::TryParse($result.Text.Trim(), [ref]$count)) { return $count }
+    $null
 }
 
 function Find-HookTool {
@@ -511,8 +634,8 @@ function Invoke-StagedLintCheck {
         foreach ($name in '.typos.toml', '.markdownlint-cli2.jsonc', '.gitignore') {
             $dest = Join-Path $tree $name
             if (Test-Path -LiteralPath $dest) { continue }
-            $sha = Get-IndexEntrySha -Path $name
-            if ($sha) { [System.IO.File]::WriteAllBytes($dest, (Get-BlobBytesBySha -Sha $sha)) }
+            $entry = Get-RegularIndexEntry -Path $name
+            if ($entry) { [System.IO.File]::WriteAllBytes($dest, (Get-BlobBytesBySha -Sha $entry.Sha)) }
             elseif (-not (Test-PathInHead -Path $name)) {
                 # Never tracked: the working copy is the best available. Deleted in the index
                 # (tracked in HEAD): the staged state has no such file, so leave it out.
@@ -626,4 +749,5 @@ function Invoke-StagedLintCheck {
 Export-ModuleMember -Function Get-HookBypassText, Invoke-GitRaw, Get-HookRepoRoot, Get-StagedPowerShellFile,
 Get-StagedBlobBytes, Get-PinnedScriptAnalyzerVersion, Import-PinnedScriptAnalyzer,
 Get-HookFormatterSettings, Get-StagedConfigText, Export-StagedSettingsFile, ConvertFrom-HookBytes, Get-HookEncodingProblem, Get-StagedChange, Get-LintPin, Find-HookTool,
-Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntrySha, Test-PathInHead, Resolve-HookPath, Test-HookPathReparsePoint, Get-LintToolPath, Test-LocalProseServer
+Invoke-HookTool, Invoke-StagedLintCheck, Get-BlobBytesBySha, Get-IndexEntry, Get-IndexEntrySha, Get-RegularIndexEntry, Test-PathInHead, Resolve-HookPath,
+Test-HookPathReparsePoint, Get-HookFileLinkCount, Get-LintToolPath, Test-LocalProseServer
