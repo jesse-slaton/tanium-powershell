@@ -133,7 +133,8 @@ lives in `Tools/Hooks/` and updates with the repository.
     the structure of staged Markdown (`.markdownlint-cli2.jsonc`, line length off).
   - Both skip with a printed notice when the tool is not installed, so a missing tool never
     blocks a commit. CI always runs them (job `text-check`), and so does the local gate
-    (`.gates.toml`, skipped there too when the tool is absent).
+    (`.gates.toml`, skipped there too when the tool is absent; for Markdown the gate uses only
+    the locked `Tools/Lint` install, never a global copy).
     A `TYPOS_BIN` or `MARKDOWNLINT_CLI2_BIN` override that names a missing file blocks instead.
     CI pins the versions in `.lint-tools.toml` (typos by checksum, markdownlint-cli2 through the
     committed `Tools/Lint/package-lock.json`), and the hook notes a local version that differs.
