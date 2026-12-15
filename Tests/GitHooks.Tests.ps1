@@ -46,6 +46,8 @@ BeforeAll {
         HTTP_PROXY = $env:HTTP_PROXY
         TANIUM_HOOK_TEST_BARRIER = $env:TANIUM_HOOK_TEST_BARRIER
         TANIUM_HOOK_TEST_LOCK_BARRIER = $env:TANIUM_HOOK_TEST_LOCK_BARRIER
+        TANIUM_HOOK_TEST_SIDECAR_BARRIER = $env:TANIUM_HOOK_TEST_SIDECAR_BARRIER
+        TANIUM_HOOK_TEST_MODE_BARRIER = $env:TANIUM_HOOK_TEST_MODE_BARRIER
     }
     $script:GlobalConfig = Join-Path $TestDrive 'global.gitconfig'
     Set-Content -LiteralPath $script:GlobalConfig -Value '' -Encoding ascii
@@ -122,6 +124,8 @@ exit 0
     $env:TANIUM_HOOK_NO_PATH_LOOKUP = '1'
     $env:TANIUM_HOOK_TEST_BARRIER = $null
     $env:TANIUM_HOOK_TEST_LOCK_BARRIER = $null
+    $env:TANIUM_HOOK_TEST_SIDECAR_BARRIER = $null
+    $env:TANIUM_HOOK_TEST_MODE_BARRIER = $null
     $env:TYPOS_BIN = $null
     $env:MARKDOWNLINT_CLI2_BIN = $null
     $env:PROSE_TOOLING_DIR = $null
@@ -271,17 +275,19 @@ exit 0
     function script:Start-FixJob {
         # Starts -Fix in the background with the test barrier set, so a test can race the index or
         # working copy between the hook's checks and its write.
-        param ([string]$Repo, [string]$Barrier, [string]$LockBarrier = '')
+        param ([string]$Repo, [string]$Barrier = '', [string]$LockBarrier = '', [string]$SidecarBarrier = '', [string]$ModeBarrier = '')
         Start-Job -ScriptBlock {
-            param ($JobRepo, $JobBarrier, $JobLockBarrier)
+            param ($JobRepo, $JobBarrier, $JobLockBarrier, $JobSidecarBarrier, $JobModeBarrier)
             $ErrorActionPreference = 'Continue'
-            $env:TANIUM_HOOK_TEST_BARRIER = $JobBarrier
+            if ($JobBarrier) { $env:TANIUM_HOOK_TEST_BARRIER = $JobBarrier }
             if ($JobLockBarrier) { $env:TANIUM_HOOK_TEST_LOCK_BARRIER = $JobLockBarrier }
+            if ($JobSidecarBarrier) { $env:TANIUM_HOOK_TEST_SIDECAR_BARRIER = $JobSidecarBarrier }
+            if ($JobModeBarrier) { $env:TANIUM_HOOK_TEST_MODE_BARRIER = $JobModeBarrier }
             Set-Location -LiteralPath $JobRepo
             $out = & pwsh -NoProfile -File 'Tools/Hooks/pre-commit.ps1' '-Fix' 2>&1
             $code = $LASTEXITCODE
             [pscustomobject]@{ Code = $code; Text = (($out | ForEach-Object { "$_" }) -join "`n") }
-        } -ArgumentList @($Repo, $Barrier, $LockBarrier)
+        } -ArgumentList @($Repo, $Barrier, $LockBarrier, $SidecarBarrier, $ModeBarrier)
     }
 
     function script:Wait-HookBarrier {
@@ -626,6 +632,14 @@ Describe 'pre-commit hook' {
         $r.Text | Should -Not -Match 'hook failed'
     }
 
+    It 'reports mixed line endings in a whitespace-only file' {
+        Write-RepoFile $script:Repo 'Blank.ps1' (ConvertTo-Bytes "`r`n`n")
+        [void](Invoke-Git $script:Repo @('add', 'Blank.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'blank')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'Blank\.ps1: mixed line endings \(CRLF and LF\)'
+    }
+
     It 'refuses a staged UTF-16LE file with the encoding helper reason' {
         $bytes = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes($script:GoodFormat)
         Write-RepoFile $script:Repo 'u16.ps1' $bytes
@@ -689,6 +703,34 @@ Describe 'pre-commit hook' {
         $result.Code | Should -Be 1
         $result.Text | Should -Match 'staged content changed'
         $result.Text | Should -Match 're-run'
+        [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $newFormat
+    }
+
+    It '-Fix does not write a sidecar when the staged blob changes before the sidecar is created on macOS and Linux' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows rewrites the file in place and writes no .formatted file'; return }
+        Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
+        [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+        $barrier = Join-Path $TestDrive ('sidecar-barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -SidecarBarrier $barrier
+        $result = $null
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Test-Path -LiteralPath "$barrier.ready" | Should -BeTrue
+            $newFormat = "function Get-Other{`nWrite-Output 2`n}`n"
+            Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $newFormat)
+            [void](Invoke-Git $script:Repo @('add', 'Foo.ps1'))
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 1
+        $result.Text | Should -Match 'staged content changed'
+        $result.Text | Should -Match 're-run'
+        Test-Path -LiteralPath (Join-Path $script:Repo 'Foo.ps1.formatted') | Should -BeFalse
         [System.IO.File]::ReadAllText((Join-Path $script:Repo 'Foo.ps1')) | Should -Be $newFormat
     }
 
@@ -776,7 +818,7 @@ Describe 'pre-commit hook' {
         catch { Set-ItResult -Skipped -Because "symbolic links cannot be created on this platform: $($_.Exception.Message)"; return }
         $fix = Invoke-FixCommand $script:Repo
         $fix.Code | Should -Be 1
-        $fix.Text | Should -Match 'Foo\.ps1 is a symbolic link or junction \(or sits under one\); -Fix will not rewrite it\.'
+        $fix.Text | Should -Match 'Foo\.ps1 is a symbolic link, junction or other reparse point \(or sits under one\); -Fix will not rewrite it\.'
         Test-Path -LiteralPath (Join-Path $outside 'Foo.ps1.formatted') | Should -BeFalse
         [System.IO.File]::ReadAllText((Join-Path $outside 'Foo.ps1')) | Should -Be $script:BadFormat
     }
@@ -794,6 +836,64 @@ Describe 'pre-commit hook' {
         Get-HookUnixMode -Path "$path.formatted" | Should -Be '755'
     }
 
+    It '-Fix leaves the sidecar and refuses the file, instead of deleting it by path, when the source mode cannot be read' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows rewrites the file in place and writes no .formatted file'; return }
+        Write-RepoFile $script:Repo 'Run.ps1' (ConvertTo-Bytes $script:BadFormat)
+        $path = Join-Path $script:Repo 'Run.ps1'
+        [void](Invoke-Git $script:Repo @('add', 'Run.ps1'))
+        $barrier = Join-Path $TestDrive ('mode-barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -ModeBarrier $barrier
+        $result = $null
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Remove-Item -LiteralPath $path
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 1 -Because $result.Text
+        $result.Text | Should -Match 'could not preserve the Unix mode on Run\.ps1\.formatted'
+        $result.Text | Should -Match 'Delete Run\.ps1\.formatted, then re-run -Fix\.'
+        Test-Path -LiteralPath "$path.formatted" | Should -BeTrue
+    }
+
+    It '-Fix sets the sidecar mode through its handle, so a link swapped in for the sidecar is not followed' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows rewrites the file in place and writes no .formatted file'; return }
+        if (-not ('System.IO.UnixFileMode' -as [type])) { Set-ItResult -Skipped -Because 'this runtime has no handle-based mode change'; return }
+        Write-RepoFile $script:Repo 'Run.ps1' (ConvertTo-Bytes $script:BadFormat)
+        $path = Join-Path $script:Repo 'Run.ps1'
+        & chmod '755' $path
+        $LASTEXITCODE | Should -Be 0
+        [void](Invoke-Git $script:Repo @('add', 'Run.ps1'))
+        $outside = Join-Path $TestDrive ('outside-' + [guid]::NewGuid().ToString('N') + '.txt')
+        [System.IO.File]::WriteAllText($outside, 'outside')
+        & chmod '600' $outside
+        $LASTEXITCODE | Should -Be 0
+        $barrier = Join-Path $TestDrive ('mode-barrier-' + [guid]::NewGuid().ToString('N'))
+        $job = Start-FixJob -Repo $script:Repo -ModeBarrier $barrier
+        $result = $null
+        try {
+            Wait-HookBarrier -Barrier $barrier -Job $job
+            Test-Path -LiteralPath "$barrier.ready" | Should -BeTrue
+            # Replace the sidecar path with a link to a file outside the repository.
+            Remove-Item -LiteralPath "$path.formatted"
+            [void](New-Item -ItemType SymbolicLink -Path "$path.formatted" -Target $outside)
+            [System.IO.File]::WriteAllText("$barrier.go", '')
+            Wait-Job -Job $job -Timeout 30 | Out-Null
+            $result = Receive-Job -Job $job
+        }
+        finally {
+            if ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Stop-Job -Job $job }
+            Remove-Job -Job $job -Force
+        }
+        $result.Code | Should -Be 0 -Because $result.Text
+        Get-HookUnixMode -Path $outside | Should -Be '600'
+    }
+
     It '-Fix refuses a working-tree path that is a symbolic link on Windows' {
         if ($env:OS -ne 'Windows_NT') { Set-ItResult -Skipped -Because 'only Windows -Fix rewrites the working file in place'; return }
         Write-RepoFile $script:Repo 'Foo.ps1' (ConvertTo-Bytes $script:BadFormat)
@@ -806,7 +906,7 @@ Describe 'pre-commit hook' {
         catch { Set-ItResult -Skipped -Because "symbolic links cannot be created on this platform: $($_.Exception.Message)"; return }
         $fix = Invoke-FixCommand $script:Repo
         $fix.Code | Should -Be 1
-        $fix.Text | Should -Match 'Foo\.ps1 is a symbolic link or junction \(or sits under one\); -Fix will not rewrite it\. Fix it by hand, then re-run\.'
+        $fix.Text | Should -Match 'Foo\.ps1 is a symbolic link, junction or other reparse point \(or sits under one\); -Fix will not rewrite it\. Fix it by hand, then re-run\.'
         [System.IO.File]::ReadAllBytes($outside) | Should -Be (ConvertTo-Bytes $script:BadFormat)
     }
 
@@ -1542,9 +1642,17 @@ Describe 'Get-HookRepoRoot' {
     AfterAll { Remove-Module -Name GitHooks -Force -ErrorAction SilentlyContinue }
 
     It 'removes exactly one line terminator, keeping the path own trailing carriage returns' {
-        # Git appends one LF (or CRLF). TrimEnd([char[]]"`r`n") removed every trailing CR and
-        # LF, including characters that belong to the path, so only one terminator may go.
+        # Git appends one CRLF on Windows and one LF on Unix. TrimEnd([char[]]"`r`n") removed
+        # every trailing CR and LF, including characters that belong to the path, so only one
+        # terminator may go: CRLF on Windows, LF elsewhere.
         Mock -ModuleName GitHooks Invoke-GitRaw { , [System.Text.Encoding]::UTF8.GetBytes("/work/runner`r`r`n") }
+        $expected = if ($env:OS -eq 'Windows_NT') { "/work/runner`r" } else { "/work/runner`r`r" }
+        & (Get-Module GitHooks) { Get-HookRepoRoot } | Should -Be $expected
+    }
+
+    It 'keeps a trailing carriage return in a path on non-Windows' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'git appends CRLF on Windows, so a trailing CR is part of the line terminator'; return }
+        Mock -ModuleName GitHooks Invoke-GitRaw { , [System.Text.Encoding]::UTF8.GetBytes("/work/runner`r`n") }
         & (Get-Module GitHooks) { Get-HookRepoRoot } | Should -Be "/work/runner`r"
     }
 
@@ -1571,6 +1679,18 @@ Describe 'Get-HookFileLinkCount' {
         }
         Get-HookFileLinkCount -Path $source | Should -Be 2
         Get-HookFileLinkCount -Path $link | Should -Be 2
+    }
+
+    It 'counts the links of a file whose name starts with a dash on macOS and Linux' {
+        if ($env:OS -eq 'Windows_NT') { Set-ItResult -Skipped -Because 'Windows counts links on a handle, not by parsing the path with stat'; return }
+        $dir = Join-Path $TestDrive ('dash-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $dir)
+        [System.IO.File]::WriteAllText((Join-Path $dir '-dash.ps1'), "Write-Output 1`n")
+        Push-Location -LiteralPath $dir
+        try {
+            Get-HookFileLinkCount -Path '-dash.ps1' | Should -Be 1
+        }
+        finally { Pop-Location }
     }
 }
 
