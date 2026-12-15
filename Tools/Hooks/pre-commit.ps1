@@ -72,6 +72,12 @@ try {
         # An empty blob, or one holding only a BOM, cannot be passed to Invoke-Formatter or
         # Invoke-ScriptAnalyzer: both reject an empty string at parameter binding.
         if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        # Invoke-Formatter throws on mixed CRLF and LF, which would abort the hook with
+        # "hook failed" and hide the other findings. Report it as a normal problem instead.
+        if ($text.Contains("`r`n") -and [regex]::IsMatch($text, '(?<!\r)\n')) {
+            $problems.Add("  ${file}: mixed line endings (CRLF and LF)")
+            continue
+        }
         $formatted = Invoke-Formatter -ScriptDefinition $text -Settings $settings
         if (-not [string]::Equals($formatted, $text, [System.StringComparison]::Ordinal)) {
             $problems.Add("  ${file}: formatting differs from Invoke-Formatter")

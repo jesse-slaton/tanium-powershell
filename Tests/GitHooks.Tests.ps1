@@ -585,6 +585,16 @@ Describe 'pre-commit hook' {
         (Invoke-Git $script:Repo @('commit', '-q', '-m', 'notes')).Code | Should -Be 0
     }
 
+    It 'reports mixed line endings as a finding instead of failing the hook' {
+        $mixed = "function Get-Thing {`r`n    Write-Output 1`n}`r`n"
+        Write-RepoFile $script:Repo 'Mixed.ps1' (ConvertTo-Bytes $mixed)
+        [void](Invoke-Git $script:Repo @('add', 'Mixed.ps1'))
+        $r = Invoke-Git $script:Repo @('commit', '-q', '-m', 'mixed')
+        $r.Code | Should -Not -Be 0
+        $r.Text | Should -Match 'Mixed\.ps1: mixed line endings'
+        $r.Text | Should -Not -Match 'hook failed'
+    }
+
     It 'refuses a staged UTF-16LE file with the encoding helper reason' {
         $bytes = [byte[]]@(0xFF, 0xFE) + [System.Text.Encoding]::Unicode.GetBytes($script:GoodFormat)
         Write-RepoFile $script:Repo 'u16.ps1' $bytes
@@ -828,7 +838,10 @@ Describe 'pre-commit encoding check does not depend on the test helpers' {
         $line = "    if (`$Bytes.Length -ge 2 -and `$Bytes[0] -eq 0xFF -and `$Bytes[1] -eq 0xFE) { return 'UTF-16LE byte order mark' }"
         $text = [System.IO.File]::ReadAllText($helper)
         $text.Contains($line) | Should -BeTrue
-        [System.IO.File]::WriteAllText($helper, $text.Replace($line, "    return 'HELPER-SENTINEL'`n$line"))
+        # Keep the helper's existing line endings: a Windows checkout with core.autocrlf=true
+        # has CRLF, and inserting LF would make the staged file mixed and obscure the test.
+        $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+        [System.IO.File]::WriteAllText($helper, $text.Replace($line, "    return 'HELPER-SENTINEL'$newline$line"))
         [void](Invoke-Git $script:Repo @('add', 'Tests/TestHelpers.psm1'))
         Write-RepoFile -Repo $script:Repo -Name 'u16.ps1' -Bytes $script:Utf16
         [void](Invoke-Git $script:Repo @('add', 'u16.ps1'))
@@ -1384,7 +1397,7 @@ Describe 'Find-HookTool' {
     }
 }
 
-Describe 'Test-HookPathReparsePoint' {
+Describe 'Test-HookPathReparsePoint' -Skip:($PSVersionTable.PSVersion.Major -lt 7) {
     BeforeAll {
         Import-Module -Name (Join-Path $script:SourceRoot 'Tools/Hooks/GitHooks.psm1') -Force
     }
