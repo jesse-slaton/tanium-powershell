@@ -37,11 +37,13 @@ extend-ignore-re = [
     # Structured Exception Handling, a Windows PE DLL-characteristic flag name.
     "IMAGE_DLLCHARACTERISTICS_NO_SEH\\b",
     "does not use SEH\\.",
-    # Verbatim winnt.h comment wording; both spellings are accepted variants.
-    "Section is not cachable",
-    "Section is writeable",
+    # Verbatim winnt.h comment wording; both spellings are accepted variants. Anchored to the
+    # comment form so the same words elsewhere are still checked.
+    "#  Section is not cachable\\.",
+    "#  Section is writeable\\.",
     # Registry value name that machines already hold; renaming it would orphan the stored count.
-    "WmiRepairSucessCount",
+    # Anchored to the quoted literal so a longer name or bare prose is still checked.
+    "\"WmiRepairSucessCount\"",
 ]
 
 [default.extend-identifiers]
