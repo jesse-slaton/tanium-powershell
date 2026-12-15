@@ -2,10 +2,13 @@
 # an informational job, on every pull request and push to main.
 #
 # Both Pester legs stay for good: the Tanium client runs sensors and packages under Windows
-# PowerShell 5.1, so 5.1 compatibility is a permanent requirement here. The job names stay
-# stable because they become required checks (#38). The legs are separate jobs rather than a
-# matrix because each job needs a literal shell: `shell: powershell` runs Windows PowerShell
-# 5.1 under windows-latest, while `shell: pwsh` runs PowerShell 7.
+# PowerShell 5.1, so 5.1 compatibility is a permanent requirement here. Each leg is a matrix
+# over shard names that must match the names in Tests/shards.psd1, which holds the explicit
+# test path lists (#212); Tests/Shards.Tests.ps1 fails when the two disagree, and every shard
+# runs it. A summary job per leg keeps the required check name and fails unless every shard
+# succeeded (#38). The legs are separate jobs rather than one matrix because each leg needs a
+# literal shell: `shell: powershell` runs Windows PowerShell 5.1 under windows-latest, while
+# `shell: pwsh` runs PowerShell 7.
 #
 # A character-check job rejects emoji and search-hostile characters in tracked files (#64). An
 # identifier-check job fails on a host, email domain, UNC path, workstation path or IP address
@@ -35,11 +38,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pester-windows-powershell-5-1:
-    name: Pester (Windows PowerShell 5.1)
+  pester-windows-powershell-5-1-shards:
+    name: Pester (Windows PowerShell 5.1) shard ${{ matrix.shard }}
     runs-on: windows-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [git-hooks, policies, rest]
     defaults:
       run:
         shell: powershell
@@ -55,11 +62,25 @@ jobs:
       - name: Install pinned Pester and PSScriptAnalyzer
         run: ./Tests/Install-TestDependencies.ps1
 
-      - name: Run Pester
+      - name: Run Pester shard
+        env:
+          PESTER_SHARD: ${{ matrix.shard }}
         run: |
           Import-Module Pester -RequiredVersion 5.6.1
+          $shardData = Import-PowerShellDataFile -Path './Tests/shards.psd1'
+          $shard = @($shardData.Shards | Where-Object { $_.Name -eq $env:PESTER_SHARD })
+          if ($shard.Count -ne 1) {
+              throw "Expected one shard named '$env:PESTER_SHARD' in Tests/shards.psd1, found $($shard.Count)."
+          }
+          $paths = @($shard[0].Paths)
+          $missing = @($paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+          if ($missing.Count -gt 0) {
+              throw "Tests/shards.psd1 lists test files that do not exist: $($missing -join ', ')"
+          }
+          # The shard coverage check runs in every shard, so it cannot fall out of CI by being
+          # left out of Tests/shards.psd1 (it must not be listed there).
           $config = New-PesterConfiguration
-          $config.Run.Path = './Tests'
+          $config.Run.Path = @('./Tests/Shards.Tests.ps1') + $paths
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           $config.TestResult.Enabled = $true
@@ -71,15 +92,37 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-results-windows-powershell-5-1
+          name: test-results-windows-powershell-5-1-${{ matrix.shard }}
           path: test-results.xml
           if-no-files-found: ignore
 
-  pester-powershell-7:
-    name: Pester (PowerShell 7)
+  pester-windows-powershell-5-1:
+    name: Pester (Windows PowerShell 5.1)
+    needs: pester-windows-powershell-5-1-shards
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARD_RESULT: ${{ needs.pester-windows-powershell-5-1-shards.result }}
+        run: |
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "Pester shards did not all succeed (result: $SHARD_RESULT)"
+            exit 1
+          fi
+          echo "All Pester shards succeeded."
+
+  pester-powershell-7-shards:
+    name: Pester (PowerShell 7) shard ${{ matrix.shard }}
     runs-on: windows-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [git-hooks, policies, rest]
     defaults:
       run:
         shell: pwsh
@@ -95,11 +138,25 @@ jobs:
       - name: Install pinned Pester and PSScriptAnalyzer
         run: ./Tests/Install-TestDependencies.ps1
 
-      - name: Run Pester
+      - name: Run Pester shard
+        env:
+          PESTER_SHARD: ${{ matrix.shard }}
         run: |
           Import-Module Pester -RequiredVersion 5.6.1
+          $shardData = Import-PowerShellDataFile -Path './Tests/shards.psd1'
+          $shard = @($shardData.Shards | Where-Object { $_.Name -eq $env:PESTER_SHARD })
+          if ($shard.Count -ne 1) {
+              throw "Expected one shard named '$env:PESTER_SHARD' in Tests/shards.psd1, found $($shard.Count)."
+          }
+          $paths = @($shard[0].Paths)
+          $missing = @($paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+          if ($missing.Count -gt 0) {
+              throw "Tests/shards.psd1 lists test files that do not exist: $($missing -join ', ')"
+          }
+          # The shard coverage check runs in every shard, so it cannot fall out of CI by being
+          # left out of Tests/shards.psd1 (it must not be listed there).
           $config = New-PesterConfiguration
-          $config.Run.Path = './Tests'
+          $config.Run.Path = @('./Tests/Shards.Tests.ps1') + $paths
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           $config.TestResult.Enabled = $true
@@ -111,9 +168,27 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-results-powershell-7
+          name: test-results-powershell-7-${{ matrix.shard }}
           path: test-results.xml
           if-no-files-found: ignore
+
+  pester-powershell-7:
+    name: Pester (PowerShell 7)
+    needs: pester-powershell-7-shards
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARD_RESULT: ${{ needs.pester-powershell-7-shards.result }}
+        run: |
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "Pester shards did not all succeed (result: $SHARD_RESULT)"
+            exit 1
+          fi
+          echo "All Pester shards succeeded."
 
   # Informational only: never fails the build and is not a required check. A job of its own so
   # the required Pester jobs do not wait for it, and run once, on PowerShell 7, because the
