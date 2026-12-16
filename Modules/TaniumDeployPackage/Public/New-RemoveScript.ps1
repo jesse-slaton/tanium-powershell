@@ -5,7 +5,7 @@ function New-RemoveScript {
         [Parameter(Mandatory, ParameterSetName = 'WindowsUpdate')]
         [string]$KB,
 
-        [Parameter(Mandatory, ParameterSetName = 'WindowsUpdate')]
+        [Parameter(ParameterSetName = 'WindowsUpdate')]
         [string]$KBNumber,
 
         [Parameter(Mandatory, ParameterSetName = 'WindowsUpdate')]
@@ -46,6 +46,9 @@ function New-RemoveScript {
 
     # Handle Windows Update parameter set
     if ($PSCmdlet.ParameterSetName -eq 'WindowsUpdate') {
+        if (-not $PSBoundParameters.ContainsKey('KBNumber') -or [string]::IsNullOrWhiteSpace($KBNumber)) {
+            $KBNumber = $KB.Trim() -replace '(?i)^KB', ''
+        }
         $ProductName = $Title
         $ProductId = $KB
         $ProductVersion = $KB

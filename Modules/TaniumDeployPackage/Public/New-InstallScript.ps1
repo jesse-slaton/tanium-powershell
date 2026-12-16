@@ -43,7 +43,8 @@ function New-InstallScript {
         [int[]]$SuccessCodes = @(0, 3010),
 
         [Parameter(ParameterSetName = 'Generic')]
-        [int]$Timeout = 1800,
+        [Alias('Timeout')]
+        [int]$TimeoutSeconds = 1800,
 
         [Parameter(ParameterSetName = 'Generic')]
         [ValidateSet('user', 'machine', 'both')]
