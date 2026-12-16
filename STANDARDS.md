@@ -507,10 +507,27 @@ Checked by #46.
 
 ### R-24 Logging location
 
-Rule: a platform package MUST write its log to a defined location. Choose a fixed,
-documented path (for example under `$env:SystemDrive\Windows\Temp` or a
-package-specific folder), state it in the header, and do not log to the current
-working directory, which is not stable under Tanium.
+Rule: a platform package MUST NOT default its log to the current working directory, which
+is not stable under Tanium. When a package writes a log or an output file, it picks the
+folder in this order:
+
+1. the package's own parameter (for example `-LogPath` or `-OutputPath`);
+2. else the machine environment variable `SUPPORT_LOGS_PATH` for logs, or
+   `SUPPORT_PATH` for other output, read with
+   `[Environment]::GetEnvironmentVariable(name, 'Machine')`;
+3. else the user's `%TEMP%`, or the machine `TEMP`
+   (`[Environment]::GetEnvironmentVariable('TEMP', 'Machine')`) when the script runs
+   as SYSTEM, detected with `[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem`.
+
+Read the variables from the machine scope, not `$env:`: the Tanium client service keeps
+the environment it started with, so `$env:` does not see a variable set after that
+service started. The contract is the one in jesse-slaton/powershell-utilities#300.
+The lookup is inlined in each package (R-15, R-16) so the package stays self-contained
+and Windows PowerShell 5.1 compatible; #68 can replace the hand copy with the pasted
+shared file once that build step lands. The script header names the parameter, the
+variable, and the artifact it writes. A package that writes no log needs no log
+parameter. A persistent install location (software the package installs and that must
+survive) MAY keep a documented default instead, with a parameter to change it.
 
 Checked by review.
 
