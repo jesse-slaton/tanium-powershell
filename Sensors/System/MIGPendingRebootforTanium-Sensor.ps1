@@ -1,10 +1,11 @@
 ﻿if ($env:PROCESSOR_ARCHITEW6432 -eq "AMD64") {
     if ($myInvocation.Line) {
         &"$env:WINDIR\sysnative\windowspowershell\v1.0\powershell.exe" -NonInteractive -NoProfile $myInvocation.Line
-    }else{
+    }
+    else {
         &"$env:WINDIR\sysnative\windowspowershell\v1.0\powershell.exe" -NonInteractive -NoProfile -file "$($myInvocation.InvocationName)" $args
     }
-exit $lastexitcode
+    exit $lastexitcode
 }
 Function Get-PendingReboot {
     <#
@@ -29,8 +30,8 @@ Function Get-PendingReboot {
 .PARAMETER ComputerName
     A single Computer or an array of computer names.  The default is localhost ($env:COMPUTERNAME).
 
-.PARAMETER ErrorLog
-    A single path to send error data to a log file.
+.PARAMETER LogPath
+    A single path to send error data to a log file. The older name ErrorLog is kept as an alias.
 
 .EXAMPLE
     PS C:\> Get-PendingReboot -ComputerName (Get-Content C:\ServerList.txt) | Format-Table -AutoSize
@@ -106,7 +107,8 @@ Function Get-PendingReboot {
         [Parameter(Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
         [Alias("CN", "Computer")]
         [String[]]$ComputerName = "$env:COMPUTERNAME",
-        [String]$ErrorLog
+        [Alias('ErrorLog')]
+        [String]$LogPath
     )
 
     Begin { }## End Begin Script Block
@@ -179,11 +181,11 @@ Function Get-PendingReboot {
                 ## To avoid nested 'if' statements and unneeded WMI calls to determine if the CCM_ClientUtilities class exist, setting EA = 0
                 $CCMClientSDK = $null
                 $CCMSplat = @{
-                    NameSpace    = 'ROOT\ccm\ClientSDK'
-                    Class        = 'CCM_ClientUtilities'
-                    Name         = 'DetermineIfRebootPending'
+                    NameSpace = 'ROOT\ccm\ClientSDK'
+                    Class = 'CCM_ClientUtilities'
+                    Name = 'DetermineIfRebootPending'
                     ComputerName = $Computer
-                    ErrorAction  = 'Stop'
+                    ErrorAction = 'Stop'
                 }
                 ## Try CCMClientSDK
                 Try {
@@ -220,9 +222,9 @@ Function Get-PendingReboot {
             }
             Catch {
                 Write-Warning "$Computer`: $_"
-                ## If $ErrorLog, log the file to a user specified location/path
-                If ($ErrorLog) {
-                    Out-File -InputObject "$Computer`,$_" -LiteralPath $ErrorLog -Append
+                ## If $LogPath, log the file to a user specified location/path
+                If ($LogPath) {
+                    Out-File -InputObject "$Computer`,$_" -LiteralPath $LogPath -Append
                 }				
             }			
         }## End Foreach ($Computer in $ComputerName)			

@@ -268,14 +268,14 @@ Describe 'TaniumFileHash-Package.ps1' {
         $script:Strings = @($script:Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true) | ForEach-Object { $_.Value })
     }
 
-    It 'declares a param block with FilePath and HashType, both Mandatory' {
+    It 'declares a param block with Path and HashType, both Mandatory' {
         $parameters = @($script:Ast.ParamBlock.Parameters)
         $parameters.Count | Should -Be 2
         $names = @($parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-        $names | Should -Contain 'FilePath'
+        $names | Should -Contain 'Path'
         $names | Should -Contain 'HashType'
 
-        foreach ($name in 'FilePath', 'HashType') {
+        foreach ($name in 'Path', 'HashType') {
             $param = @($parameters | Where-Object { $_.Name.VariablePath.UserPath -eq $name })
             $param.Count | Should -Be 1
             $parameterAttr = @($param[0].Attributes | Where-Object {
@@ -287,7 +287,25 @@ Describe 'TaniumFileHash-Package.ps1' {
         }
     }
 
-    It 'passes -EncodedPath $FilePath and -HashType $HashType to Get-TaniumFileHash' {
+    It 'keeps FilePath as an alias of Path' {
+        $path = @($script:Ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Path' })
+        $path.Count | Should -Be 1
+        $alias = @($path[0].Attributes | Where-Object { $_.TypeName.Name -eq 'Alias' })
+        $alias.Count | Should -Be 1
+        @($alias[0].PositionalArguments | ForEach-Object { $_.Value }) | Should -Contain 'FilePath'
+    }
+
+    It 'binds -<Name> to $Path' -TestCases @(
+        @{ Name = 'Path' }
+        @{ Name = 'FilePath' }
+    ) {
+        # Only the param block is compiled, so the script body never runs.
+        $probe = [scriptblock]::Create("[CmdletBinding()]`n$($script:Ast.ParamBlock.Extent.Text)`n`$Path")
+        $arguments = @{ $Name = 'C%3A%5CTemp%5Cfile.txt'; HashType = 'SHA256' }
+        (& $probe @arguments) | Should -Be 'C%3A%5CTemp%5Cfile.txt'
+    }
+
+    It 'passes -EncodedPath $Path and -HashType $HashType to Get-TaniumFileHash' {
         $TopLevel = @($script:Ast.EndBlock.Statements | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
         $Call = @($TopLevel | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-TaniumFileHash' }, $true) })
         $Call.Count | Should -Be 1
@@ -300,7 +318,7 @@ Describe 'TaniumFileHash-Package.ps1' {
             }
         }
 
-        $bindings['EncodedPath'] | Should -Be '$FilePath'
+        $bindings['EncodedPath'] | Should -Be '$Path'
         $bindings['HashType'] | Should -Be '$HashType'
     }
 

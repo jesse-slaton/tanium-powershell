@@ -128,6 +128,7 @@
                 './Tests/Unit/Get-TaniumClientUninstallRegistry-Package.Tests.ps1'
                 './Tests/Unit/Get-TaniumClientVdiSetting-Package.Tests.ps1'
                 './Tests/Unit/Get-TaniumClientVersion-Package.Tests.ps1'
+                './Tests/Unit/GetBinaryTypeTaniumSensor.Tests.ps1'
                 './Tests/Unit/GetGeoIP-Sensor.Tests.ps1'
                 './Tests/Unit/GetOfficeVersion-Package.Tests.ps1'
                 './Tests/Unit/GetSystemDriveShadowStorageMaxSize-Package.Tests.ps1'
