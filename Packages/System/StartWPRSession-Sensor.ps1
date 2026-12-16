@@ -20,9 +20,7 @@
 
     If the script body throws (an invalid duration, or an OutputPath that is empty, missing or
     not a directory), the error is written with Write-Error, and the script tries to append it
-    to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in the fixed
-    %ProgramData%\Tanium\Logs\StartWPRSession directory (falling back to CommonApplicationData if
-    %ProgramData% is unavailable). If wpr -start fails (for example, the session is not
+    to <ComputerName>_<yyyy-MM-dd_HH-mm-ss>.log in the log folder (see LogPath). If wpr -start fails (for example, the session is not
     elevated), that is reported the same way, and the script neither sleeps nor runs wpr -stop
     or wpr -cancel. On Windows 11 (WPR 10.0.26100) a named trace starts and records beside an
     unrelated default trace, in either start order, and cancelling the named trace leaves the
@@ -60,7 +58,19 @@
     'GeneralProfile'.
 
 .PARAMETER OutputPath
-    Specifies the output path for the ETL file. Default is the user's Desktop.
+    Specifies the folder for the ETL file. When omitted it is the machine environment variable
+    SUPPORT_PATH (read with [Environment]::GetEnvironmentVariable(name, 'Machine'), because the
+    Tanium client service keeps the environment it started with), else the user's TEMP folder,
+    or the machine TEMP folder when the script runs as SYSTEM. A missing folder chosen that way
+    is created (after ShouldProcess), and a relative value is resolved against the PowerShell
+    location; an explicit OutputPath must already exist. Earlier versions
+    defaulted to the user's Desktop; pass -OutputPath to keep a fixed location.
+
+.PARAMETER LogPath
+    Specifies the folder for the error log. When omitted it is the machine environment variable
+    SUPPORT_LOGS_PATH, else the user's TEMP folder, or the machine TEMP folder as SYSTEM. The
+    folder is created only when an error is logged. Earlier versions logged to
+    %ProgramData%\Tanium\Logs\StartWPRSession; pass -LogPath to keep that location.
 
 .EXAMPLE
     .\StartWPRSession-Sensor.ps1 -Duration "30m" -WprProfile "CPU" -OutputPath "C:\ETLs"
@@ -71,8 +81,8 @@
 .EXAMPLE
     .\StartWPRSession-Sensor.ps1
 
-    This example records the GeneralProfile for 5 minutes and saves the ETL to the current
-    user's Desktop.
+    This example records the GeneralProfile for 5 minutes and saves the ETL to SUPPORT_PATH, or to
+    TEMP when it is not set.
 
 .NOTES
     Requires Windows, wpr.exe on the PATH (included in Windows 10 and later, and in the Windows
@@ -120,8 +130,10 @@
     change) and a real Ctrl+C in an interactive console. The interrupts above were simulated by
     stopping a PowerShell job, which stops the pipeline the same way.
 
-    Error logs use the fixed location `%ProgramData%\Tanium\Logs\StartWPRSession`, independent of
-    OutputPath. The package creates that directory when needed, subject to ShouldProcess. If the
+    R-24: ETL parameter -OutputPath, variable SUPPORT_PATH, artifact <ComputerName>_<timestamp>.etl;
+    log parameter -LogPath, variable SUPPORT_LOGS_PATH, artifact <ComputerName>_<timestamp>.log.
+    The lookup is inlined (Get-EnvironmentValue, Test-RunningAsSystem and Resolve-SupportFolder)
+    so the package stays self-contained. Neither folder is the current directory. If the log
     directory cannot be created or written, the logging failure is reported as a warning and the
     original error is still written to the error stream; the script exits non-zero.
 
@@ -142,10 +154,40 @@ param(
     [string]$Duration = "5m",
     [ValidateSet("GeneralProfile", "CPU", "DiskIO", "FileIO", "Registry", "Network", "Heap", "Pool", "VirtualAllocation", "Audio", "Video", "Power", "InternetExplorer", "EdgeBrowser", "Minifilter", "GPU", "Handle", "XAMLActivity", "HTMLActivity", "DesktopComposition", "XAMLAppResponsiveness", "HTMLResponsiveness", "ReferenceSet", "ResidentSet", "XAMLHTMLAppMemoryAnalysis", "UTC", "DotNET", "WdfTraceLoggingProvider", "HeapSnapshot")]
     [string]$WprProfile = "GeneralProfile",
-    [string]$OutputPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Desktop)
+    [string]$OutputPath,
+    [string]$LogPath
 )
 
 Set-StrictMode -Version 3.0
+
+function Get-EnvironmentValue {
+    # A separate function so tests can mock the environment.
+    param([string]$Name, [string]$Target)
+    [Environment]::GetEnvironmentVariable($Name, $Target)
+}
+
+function Test-RunningAsSystem {
+    # A separate function so tests can mock the identity.
+    [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+}
+
+function Resolve-SupportFolder {
+    # Parameter, else the machine variable, else the user's TEMP (the machine TEMP as SYSTEM).
+    param(
+        [string]$Path,
+        [Parameter(Mandatory)][ValidateSet('SUPPORT_PATH', 'SUPPORT_LOGS_PATH')][string]$VariableName
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $machineValue = Get-EnvironmentValue -Name $VariableName -Target 'Machine'
+    if (-not [string]::IsNullOrWhiteSpace($machineValue)) { return $machineValue }
+    $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
+    $temp = Get-EnvironmentValue -Name 'TEMP' -Target $target
+    if ([string]::IsNullOrWhiteSpace($temp)) {
+        throw "No output folder: no parameter, no machine $VariableName and no $target TEMP value."
+    }
+    $temp
+}
 
 function ConvertTo-Seconds {
     param([string]$InputDuration)
@@ -251,14 +293,11 @@ function Get-NativeDirectoryPath {
 }
 
 function Get-WprLogDirectory {
-    # Fixed endpoint log location per STANDARDS.md R-24. Do not derive package logs from the
-    # caller-selected ETL OutputPath or current working directory.
-    $programData = $env:ProgramData
-    if ([string]::IsNullOrWhiteSpace($programData)) {
-        $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
-    }
-    if ([string]::IsNullOrWhiteSpace($programData)) { return $null }
-    [System.IO.Path]::Combine($programData, 'Tanium', 'Logs', 'StartWPRSession')
+    # The error log folder per STANDARDS.md R-24: LogPath, else SUPPORT_LOGS_PATH, else TEMP. Do
+    # not derive package logs from the ETL output folder or the current working directory.
+    param([string]$LogPath)
+
+    Resolve-SupportFolder -Path $LogPath -VariableName 'SUPPORT_LOGS_PATH'
 }
 
 function InvokeWPRSession {
@@ -475,14 +514,16 @@ function InvokeWPRSession {
 function Invoke-WPRSensor {
     <#
     .SYNOPSIS
-    The script body: records one WPR session, and logs errors under
-    %ProgramData%\Tanium\Logs\StartWPRSession.
+    The script body: records one WPR session, and logs errors to the support logs folder
+    (LogPath, else SUPPORT_LOGS_PATH, else TEMP). An OutputPath that is not passed is
+    SUPPORT_PATH, else TEMP; an explicit empty OutputPath is an error.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [string]$Duration,
         [string]$WprProfile,
-        [string]$OutputPath
+        [string]$OutputPath,
+        [string]$LogPath
     )
 
     # Set before anything can fail, so the error log is always named <ComputerName>_<timestamp>.log.
@@ -490,9 +531,13 @@ function Invoke-WPRSensor {
     $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
 
     try {
-        # Validate the output path up front: an empty or whitespace path (the Desktop folder can
-        # resolve to empty under SYSTEM) must fail here with a clear message, before any path
-        # construction or Test-Path call can throw or misreport.
+        # Validate the output path up front: an empty or whitespace path (explicitly passed) must
+        # fail here with a clear message, before any path construction or Test-Path call can
+        # throw or misreport. A path that was not passed comes from the support folder lookup.
+        $outputIsDefault = -not $PSBoundParameters.ContainsKey('OutputPath')
+        if ($outputIsDefault) {
+            $OutputPath = Resolve-SupportFolder -VariableName 'SUPPORT_PATH'
+        }
         if ([string]::IsNullOrWhiteSpace($OutputPath)) {
             throw "Output path is empty or whitespace, so the ETL file cannot be written."
         }
@@ -503,11 +548,24 @@ function Invoke-WPRSensor {
 
         $seconds = ConvertTo-Seconds -InputDuration $Duration
 
+        # A missing folder chosen by the lookup is created; an explicit OutputPath must exist.
+        if ($outputIsDefault -and -not (Test-Path -LiteralPath $OutputPath -PathType Container)) {
+            if ($PSCmdlet.ShouldProcess($OutputPath, 'Create WPR output directory')) {
+                # Resolve against the PowerShell location first: the .NET API resolves a relative
+                # path against the process working directory, which can differ.
+                $null = [System.IO.Directory]::CreateDirectory($PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath))
+            }
+        }
+
         # Validate the directory and resolve it to a native filesystem path: wpr.exe cannot see a
         # PowerShell drive or the current PowerShell location, so a temporary PSDrive path or a
         # relative path must not reach 'wpr -stop' as written. Convert-Path -LiteralPath (inside
         # the helper) also keeps [ and ] literal.
         $nativeOutputPath = Get-NativeDirectoryPath -Path $OutputPath
+        if ($null -eq $nativeOutputPath -and $outputIsDefault -and $WhatIfPreference) {
+            # -WhatIf did not create the folder; the path is only reported.
+            $nativeOutputPath = $OutputPath
+        }
         if ($null -eq $nativeOutputPath) {
             throw "Output path does not exist or is not a directory: $OutputPath"
         }
@@ -530,10 +588,11 @@ function Invoke-WPRSensor {
         $errorMessage = $_.Exception.Message
 
         # Log first, in its own try/catch so a log failure cannot hide the real error or skip the
-        # non-zero exit. R-24 uses one fixed endpoint path, independent of caller OutputPath/cwd.
+        # non-zero exit. R-24: the log folder is LogPath, SUPPORT_LOGS_PATH or TEMP, never the ETL
+        # OutputPath or the current directory.
         # Logging before Write-Error means the log is attempted even when ErrorActionPreference is Stop.
         try {
-            $logDirectory = Get-WprLogDirectory
+            $logDirectory = Get-WprLogDirectory -LogPath $LogPath
             if ($null -ne $logDirectory) {
                 if (-not (Test-Path -LiteralPath $logDirectory -PathType Container)) {
                     if ($PSCmdlet.ShouldProcess($logDirectory, 'Create WPR error log directory')) {
@@ -561,6 +620,9 @@ function Invoke-WPRSensor {
 }
 
 $script:WprSessionFailed = $false
-Invoke-WPRSensor -Duration $Duration -WprProfile $WprProfile -OutputPath $OutputPath
+$sensorArguments = @{ Duration = $Duration; WprProfile = $WprProfile; LogPath = $LogPath }
+# An OutputPath that was not passed stays unbound, so the support folder lookup applies.
+if ($PSBoundParameters.ContainsKey('OutputPath')) { $sensorArguments.OutputPath = $OutputPath }
+Invoke-WPRSensor @sensorArguments
 if ($script:WprSessionFailed) { exit 1 }
 exit 0

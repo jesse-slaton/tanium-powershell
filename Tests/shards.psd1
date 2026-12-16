@@ -57,6 +57,7 @@
                 './Tests/Unit/Get-MalformedPathEntries-Sensor.Tests.ps1'
                 './Tests/Unit/Get-NETFrameworkCryptoSettings-Sensor.Tests.ps1'
                 './Tests/Unit/Get-PrimaryorLoggedInUserProfilePath-Package.Tests.ps1'
+                './Tests/Unit/Get-Sysinternals-Sensor.Tests.ps1'
                 './Tests/Unit/Get-TaniumClient-Package.Tests.ps1'
                 './Tests/Unit/Get-TaniumClientActionHistoryStatistics-Package.Tests.ps1'
                 './Tests/Unit/Get-TaniumClientActionLock-Package.Tests.ps1'
