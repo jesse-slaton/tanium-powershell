@@ -8,10 +8,18 @@
     Kept at this path and name for the deployment package that runs it. Reads the installed
     Office Click-to-Run build (VersionToReport) from the registry, looks it up in Microsoft's
     Office Click-to-Run release feed, and writes the matching feed entries to
-    FilteredVersions.xml in the current directory with Export-Clixml. Each entry has the
+    FilteredVersions.xml in the support folder with Export-Clixml. Each entry has the
     properties Version ([string]), Channel ([string]), Build ([version]), ReleaseDate
     ([datetime], the UTC date) and EndOfSupportDate ([datetime], the UTC date, or '' when the
-    feed has none). Read the file back with Import-Clixml -Path .\FilteredVersions.xml.
+    feed has none). Read the file back with Import-Clixml.
+
+    The folder (R-24) is the first of: the -OutputPath parameter; the machine environment variable
+    SUPPORT_PATH (read with [Environment]::GetEnvironmentVariable(name, 'Machine'), because the
+    Tanium client service keeps the environment it started with); the user's TEMP folder, or the
+    machine TEMP folder when the script runs as SYSTEM. A missing folder is created after
+    ShouldProcess. The file is never written to the current directory by default. Earlier
+    versions wrote to the current directory; pass -OutputPath with the folder the deployment
+    package collects from to keep a fixed location.
 
     The file is written to a temporary file in the same directory and then moved over
     FilteredVersions.xml, so the earlier file is replaced only after a complete export succeeds. When no feed entry matches the installed build
@@ -31,7 +39,12 @@
 .EXAMPLE
     .\GetOfficeVersion-Package.ps1
 
-    Writes FilteredVersions.xml to the current directory and exits 0.
+    Writes FilteredVersions.xml to SUPPORT_PATH, or to TEMP when it is not set, and exits 0.
+
+.EXAMPLE
+    .\GetOfficeVersion-Package.ps1 -OutputPath C:\ProgramData\Collect
+
+    Writes C:\ProgramData\Collect\FilteredVersions.xml and exits 0.
 
 .EXAMPLE
     .\GetOfficeVersion-Package.ps1 -WhatIf
@@ -41,15 +54,17 @@
 .NOTES
     Windows only. Needs Office Click-to-Run installed, internet access over HTTPS to
     clients.config.office.net (Microsoft) with a 30 second timeout on the request,
-    and write access to the current directory. Reads HKLM without administrator rights, from a
+    and write access to the output folder. Reads HKLM without administrator rights, from a
     32-bit or a 64-bit process (the 64-bit registry view). Runs on Windows PowerShell 5.1 and
     PowerShell 7.
 
     Written as a platform package that an existing deployment package runs by this file name. It
     changes state (it writes FilteredVersions.xml), so it declares SupportsShouldProcess (R-23).
     R-22: a rerun replaces the file and gives the same result for the same installed build and the
-    same feed contents. R-24: it writes no log; its only output is the file it is documented to
-    write in the current directory.
+    same feed contents. R-24: it writes no log; its only output is FilteredVersions.xml in the
+    folder above. Parameter: -OutputPath; variable: SUPPORT_PATH; artifact: FilteredVersions.xml.
+    The folder lookup is inlined (Get-EnvironmentValue, Test-RunningAsSystem and
+    Resolve-SupportFolder) so the package stays self-contained.
 
     Imported from jesse-slaton/powershell-utilities at 759837f06d42a6d10c38da2dfbaf247572b1e033, from Scripts/Office/GetOfficeVersion-Package.ps1, Modules/OfficeC2R/Public/Get-OfficeC2RVersion.ps1, Modules/OfficeC2R/Private/OfficeC2RRegistry.ps1.
     Inlined Get-OfficeC2RVersion (with its nested ConvertTo-OfficeC2RDate) and
@@ -78,19 +93,52 @@
     replacement fails) or is moved with File.Move when there is none, where the
     source exported straight to it; the run removes only its own temporary file, on every exit; Export-Clixml has -ErrorAction Stop. Any failure writes one error and exits 1, where the
     source threw (a -File run then also exited 1). Export-Clixml takes -LiteralPath, where the
-    source used -Path, so a current directory whose name contains [ or ] is not read as a wildcard
+    source used -Path, so an output folder whose name contains [ or ] is not read as a wildcard
     pattern. The script body is one call plus the exit, with the logic in Invoke-OfficeVersionExport. The script
     sets strict mode 3.0, which the module did not set. A directory
     named FilteredVersions.xml, or -Confirm on a host that cannot
     prompt, also writes one error and exits 1 before the lookup. [CmdletBinding()] also makes the script reject unexpected arguments (exit
-    1), where the source ignored them; the Tanium package passes none. No TLS setting is changed:
+    1), where the source ignored them; the Tanium package passes none. The output folder (above)
+    replaces the current directory; -OutputPath is optional, so a call without arguments still
+    binds. No TLS setting is changed:
     the request uses the protocols the host enables by default.
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
-param()
+param(
+    [string]$OutputPath
+)
 
 Set-StrictMode -Version 3.0
+
+function Get-EnvironmentValue {
+    # A separate function so tests can mock the environment.
+    param([string]$Name, [string]$Target)
+    [Environment]::GetEnvironmentVariable($Name, $Target)
+}
+
+function Test-RunningAsSystem {
+    # A separate function so tests can mock the identity.
+    [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+}
+
+function Resolve-SupportFolder {
+    # Parameter, else the machine variable, else the user's TEMP (the machine TEMP as SYSTEM).
+    param(
+        [string]$Path,
+        [Parameter(Mandatory)][ValidateSet('SUPPORT_PATH', 'SUPPORT_LOGS_PATH')][string]$VariableName
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $machineValue = Get-EnvironmentValue -Name $VariableName -Target 'Machine'
+    if (-not [string]::IsNullOrWhiteSpace($machineValue)) { return $machineValue }
+    $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
+    $temp = Get-EnvironmentValue -Name 'TEMP' -Target $target
+    if ([string]::IsNullOrWhiteSpace($temp)) {
+        throw "No output folder: no parameter, no machine $VariableName and no $target TEMP value."
+    }
+    $temp
+}
 
 function Get-OfficeC2RConfigurationValue {
     <#
@@ -269,15 +317,15 @@ function Get-OfficeC2RVersion {
     }
 
     $channelLabels = @{
-        Current           = 'Current Channel'
-        CurrentPreview    = 'Current Channel (Preview)'
+        Current = 'Current Channel'
+        CurrentPreview = 'Current Channel (Preview)'
         MonthlyEnterprise = 'Monthly Enterprise Channel'
-        SemiAnnual        = 'Semi-Annual Enterprise Channel'
+        SemiAnnual = 'Semi-Annual Enterprise Channel'
         SemiAnnualPreview = 'Semi-Annual Enterprise Channel (Preview)'
-        BetaChannel       = 'Beta Channel'
-        PerpetualVL2024   = 'Office LTSC 2024'
-        PerpetualVL2021   = 'Office LTSC 2021'
-        PerpetualVL2019   = 'Office 2019'
+        BetaChannel = 'Beta Channel'
+        PerpetualVL2024 = 'Office LTSC 2024'
+        PerpetualVL2021 = 'Office LTSC 2021'
+        PerpetualVL2019 = 'Office 2019'
     }
 
     $response = Invoke-WebRequest -Uri 'https://clients.config.office.net/releases/v1.0/OfficeReleases' -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
@@ -347,10 +395,10 @@ function Get-OfficeC2RVersion {
                 throw "The Office release feed has no releaseVersion for build $($entry.legacyVersion)."
             }
             [pscustomobject]@{
-                Version          = $releaseVersion
-                Channel          = $channel
-                Build            = $build
-                ReleaseDate      = $released
+                Version = $releaseVersion
+                Channel = $channel
+                Build = $build
+                ReleaseDate = $released
                 EndOfSupportDate = ConvertTo-OfficeC2RDate -Value (Get-OfficeC2RFeedValue -Object $entry -Name 'endOfSupportDate') -Name "endOfSupportDate for build $($entry.legacyVersion)"
             }
         }
@@ -396,7 +444,8 @@ function Move-OfficeVersionFile {
 function Invoke-OfficeVersionExport {
     <#
     .SYNOPSIS
-        Looks up the installed Office build and writes FilteredVersions.xml; returns the exit code.
+        Looks up the installed Office build and writes FilteredVersions.xml to the support folder;
+        returns the exit code.
 
     .DESCRIPTION
         Returns 0 when the file was written (or under -WhatIf, when nothing is done) and 1 when
@@ -412,13 +461,24 @@ function Invoke-OfficeVersionExport {
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([int])]
-    param()
+    param(
+        [string]$OutputPath
+    )
 
-    $path = Join-Path (Get-Location).ProviderPath 'FilteredVersions.xml'
-    # Each run writes its own temporary file beside the target (the move stays on one volume), so
-    # overlapping runs in one directory never share or move each other's export.
-    $tempPath = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    $path = $null
+    $tempPath = $null
     try {
+        try {
+            $folder = $PSCmdlet.GetUnresolvedProviderPathFromPSPath((Resolve-SupportFolder -Path $OutputPath -VariableName 'SUPPORT_PATH'))
+        }
+        catch {
+            Write-Error -Message "Could not choose the output folder: $($_.Exception.Message)" -ErrorAction Continue
+            return 1
+        }
+        $path = [System.IO.Path]::Combine($folder, 'FilteredVersions.xml')
+        # Each run writes its own temporary file beside the target (the move stays on one volume), so
+        # overlapping runs in one directory never share or move each other's export.
+        $tempPath = "$path.$([guid]::NewGuid().ToString('N')).tmp"
         # A host that cannot prompt (-NonInteractive) throws from ShouldProcess when -Confirm is
         # used. That exception is only statement-terminating, so without the catch the run would
         # carry on to the lookup. It becomes one error and exit 1 before anything is read or
@@ -432,6 +492,16 @@ function Invoke-OfficeVersionExport {
         }
         if (-not $proceed) {
             return 0
+        }
+
+        # Create the folder only after ShouldProcess, and before the lookup so a folder that
+        # cannot be created stops the run before anything is downloaded.
+        try {
+            $null = [System.IO.Directory]::CreateDirectory($folder)
+        }
+        catch {
+            Write-Error -Message "Could not write ${path}: $($_.Exception.Message)" -ErrorAction Continue
+            return 1
         }
 
         # A directory in the way fails the move, and removing a non-empty one would prompt, so
@@ -463,11 +533,14 @@ function Invoke-OfficeVersionExport {
         return 0
     }
     finally {
-        # Removes only this run's own temporary file, on every path out. SilentlyContinue: a
-        # leftover file that cannot be removed must not replace the error being reported (R-06).
-        # After a successful move there is nothing to remove.
-        Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false
+        # Removes only this run's own temporary file, on every path out. After a successful move
+        # there is nothing to remove.
+        if ($tempPath) {
+            # SilentlyContinue: a leftover file that cannot be removed must not replace the error
+            # being reported (R-06).
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false
+        }
     }
 }
 
-exit (Invoke-OfficeVersionExport)
+exit (Invoke-OfficeVersionExport -OutputPath $OutputPath)

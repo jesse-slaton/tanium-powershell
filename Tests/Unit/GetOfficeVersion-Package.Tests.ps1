@@ -303,11 +303,16 @@ Describe 'Get-OfficeC2RVersion with the real registry reader' {
 
 Describe 'Invoke-OfficeVersionExport' {
     BeforeEach {
-        # The package writes to the current directory, so each test works in a fresh one.
+        # The package writes to the support folder, so each test gets a fresh one: the mocked
+        # machine SUPPORT_PATH. The current directory is a different, empty folder.
         $script:Work = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $script:Work
-        Push-Location -LiteralPath $script:Work
+        $script:Cwd = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:Cwd
+        Push-Location -LiteralPath $script:Cwd
         $script:OutFile = Join-Path $script:Work 'FilteredVersions.xml'
+        Mock Get-EnvironmentValue { if ($Name -eq 'SUPPORT_PATH' -and $Target -eq 'Machine') { $script:Work } }
+        Mock Test-RunningAsSystem { $false }
         Mock Get-OfficeC2RConfigurationValue { @{ VersionToReport = '16.0.17928.20114' } }
         Mock Invoke-WebRequest { [pscustomobject]@{ Content = $script:FeedJson } }
     }
@@ -320,29 +325,22 @@ Describe 'Invoke-OfficeVersionExport' {
     # 2>&1 puts the error stream in the same list; -ErrorAction Continue is the script default.
     BeforeAll {
         function Invoke-Export {
-            param([switch]$WhatIf)
-            $all = @(if ($WhatIf) { Invoke-OfficeVersionExport -WhatIf 2>&1 } else { Invoke-OfficeVersionExport 2>&1 })
+            param([switch]$WhatIf, [string]$OutputPath)
+            $all = @(if ($WhatIf) { Invoke-OfficeVersionExport -OutputPath $OutputPath -WhatIf 2>&1 } else { Invoke-OfficeVersionExport -OutputPath $OutputPath 2>&1 })
             [pscustomobject]@{
-                Codes  = @($all | Where-Object { $_ -is [int] })
+                Codes = @($all | Where-Object { $_ -is [int] })
                 Errors = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
-                Other  = @($all | Where-Object { $_ -isnot [int] -and $_ -isnot [System.Management.Automation.ErrorRecord] })
+                Other = @($all | Where-Object { $_ -isnot [int] -and $_ -isnot [System.Management.Automation.ErrorRecord] })
             }
         }
     }
 
-    It 'writes the file when the current directory name contains wildcard characters' {
+    It 'writes the file when the OutputPath folder name contains wildcard characters, creating it when missing' {
         $bracketed = Join-Path $TestDrive ('[x] ' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $bracketed
-        Push-Location -LiteralPath $bracketed
-        try {
-            $r = Invoke-Export
-            $r.Codes[0] | Should -Be 0
-            $r.Errors.Count | Should -Be 0
-            (Get-ChildItem -LiteralPath $bracketed -Force).Name | Should -Be @('FilteredVersions.xml')
-        }
-        finally {
-            Pop-Location
-        }
+        $r = Invoke-Export -OutputPath $bracketed
+        $r.Codes[0] | Should -Be 0
+        $r.Errors.Count | Should -Be 0
+        (Get-ChildItem -LiteralPath $bracketed -Force).Name | Should -Be @('FilteredVersions.xml')
     }
 
     It 'exports the matching records to FilteredVersions.xml, returns 0 and writes no error' {
@@ -362,9 +360,38 @@ Describe 'Invoke-OfficeVersionExport' {
         Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 30 }
     }
 
-    It 'writes the file in the current directory' {
+    It 'writes to the machine SUPPORT_PATH, not the current directory, and reads it from Machine scope' {
         $null = Invoke-Export
         (Get-ChildItem -LiteralPath $script:Work -Force).Name | Should -Be @('FilteredVersions.xml')
+        Get-ChildItem -LiteralPath $script:Cwd -Force | Should -BeNullOrEmpty
+        Should -Invoke Get-EnvironmentValue -Times 1 -Exactly -ParameterFilter { $Name -eq 'SUPPORT_PATH' -and $Target -eq 'Machine' }
+    }
+
+    It 'prefers OutputPath over a conflicting SUPPORT_PATH' {
+        $other = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = Invoke-Export -OutputPath $other
+        Test-Path -LiteralPath (Join-Path $other 'FilteredVersions.xml') | Should -BeTrue
+        Get-ChildItem -LiteralPath $script:Work -Force | Should -BeNullOrEmpty
+    }
+
+    It 'writes to the user TEMP when SUPPORT_PATH is unset or blank, and to the machine TEMP as SYSTEM' {
+        $user = Join-Path $TestDrive 'user-temp'
+        $machine = Join-Path $TestDrive 'machine-temp'
+        Mock Get-EnvironmentValue { if ($Name -eq 'TEMP') { if ($Target -eq 'Machine') { $machine } else { $user } } elseif ($Target -eq 'Machine') { '  ' } }
+        $null = Invoke-Export
+        Mock Test-RunningAsSystem { $true }
+        $null = Invoke-Export
+        Test-Path -LiteralPath (Join-Path $user 'FilteredVersions.xml') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $machine 'FilteredVersions.xml') | Should -BeTrue
+    }
+
+    It 'returns 1 with one error and does nothing when no folder can be chosen' {
+        Mock Get-EnvironmentValue { $null }
+        $r = Invoke-Export
+        $r.Codes[0] | Should -Be 1
+        $r.Errors.Count | Should -Be 1
+        "$($r.Errors[0])" | Should -Match 'Could not choose the output folder'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
     }
 
     It 'replaces an existing FilteredVersions.xml on a rerun (R-22)' {
@@ -388,7 +415,10 @@ Describe 'Invoke-OfficeVersionExport' {
         @(Import-Clixml -Path $script:OutFile).Count | Should -Be 0
     }
 
-    It 'does nothing under -WhatIf: no registry read, no request, no file' {
+    It 'does nothing under -WhatIf: no registry read, no request, no file, no folder' {
+        $missing = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = Invoke-Export -WhatIf -OutputPath $missing
+        Test-Path -LiteralPath $missing | Should -BeFalse
         $r = Invoke-Export -WhatIf
         $r.Codes.Count | Should -Be 1
         $r.Codes[0] | Should -Be 0
@@ -622,11 +652,12 @@ Describe 'Move-OfficeVersionFile' {
 }
 
 Describe 'GetOfficeVersion-Package.ps1 structure' {
-    It 'declares [CmdletBinding(SupportsShouldProcess)] with an empty param block (R-23)' {
+    It 'declares [CmdletBinding(SupportsShouldProcess)] and one optional OutputPath, so an old call binds (R-23)' {
         $attr = @($script:ScriptAst.ParamBlock.Attributes | Where-Object { $_.TypeName.Name -eq 'CmdletBinding' })
         $attr.Count | Should -Be 1
         @($attr[0].NamedArguments | Where-Object { $_.ArgumentName -eq 'SupportsShouldProcess' }).Count | Should -Be 1
-        @($script:ScriptAst.ParamBlock.Parameters).Count | Should -Be 0
+        @($script:ScriptAst.ParamBlock.Parameters.Name.VariablePath.UserPath) | Should -Be @('OutputPath')
+        @($script:ScriptAst.ParamBlock.Parameters[0].Attributes | Where-Object { $_.TypeName.Name -eq 'Parameter' }) | Should -BeNullOrEmpty
     }
 
     It 'asks ShouldProcess before it reads the registry, downloads or writes' {
@@ -650,9 +681,9 @@ Describe 'GetOfficeVersion-Package.ps1 structure' {
         $calls[0].GetCommandName() | Should -Be 'Invoke-OfficeVersionExport'
     }
 
-    It 'defines exactly the four top-level functions, and the date converter nested' {
+    It 'defines exactly the seven top-level functions, and the date converter nested' {
         $names = @($script:ScriptAst.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.Name })
-        $names | Should -Be @('Get-OfficeC2RConfigurationValue', 'Get-OfficeC2RVersion', 'Move-OfficeVersionFile', 'Invoke-OfficeVersionExport')
+        $names | Should -Be @('Get-EnvironmentValue', 'Test-RunningAsSystem', 'Resolve-SupportFolder', 'Get-OfficeC2RConfigurationValue', 'Get-OfficeC2RVersion', 'Move-OfficeVersionFile', 'Invoke-OfficeVersionExport')
         $nested = @((Get-Command -Name Get-OfficeC2RVersion).ScriptBlock.Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-OfficeC2RDate' }, $true))
         $nested.Count | Should -Be 1
     }
@@ -728,7 +759,7 @@ Describe 'GetOfficeVersion-Package.ps1 run as a script with -WhatIf' {
             # 5.1 under the CI shell's Stop preference turns the child's stderr into a
             # terminating error; capture with the preference relaxed.
             $ErrorActionPreference = 'Continue'
-            $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -WhatIf 2>&1
+            $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -OutputPath $work -WhatIf 2>&1
             $code = $LASTEXITCODE
         }
         finally {
@@ -755,7 +786,7 @@ Describe 'GetOfficeVersion-Package.ps1 run as a script with -Confirm on a host t
         $ErrorActionPreference = 'Continue'
         Push-Location -LiteralPath $work
         try {
-            $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -Confirm 2>&1
+            $out = & $shell -NoProfile -NonInteractive -File $script:Target.Path -OutputPath $work -Confirm 2>&1
             $code = $LASTEXITCODE
         }
         finally {

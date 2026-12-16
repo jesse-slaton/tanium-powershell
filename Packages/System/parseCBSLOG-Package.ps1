@@ -1,63 +1,123 @@
-# PowerShell Script to parse cbs.log file and return lines matching specific patterns
+#Requires -Version 5.1
 
-# Define the file path
-$cbsLogFilePath = "C:\Windows\Logs\CBS\CBS.log"
+<#
+.SYNOPSIS
+    Parses CBS.log for SFC repair and corruption lines and exports them to parsedcbs.csv.
 
-# Define the output file path
-$outputFilePath = "C:\support\logs\parsedcbs.csv"
+.DESCRIPTION
+    Reads C:\Windows\Logs\CBS\CBS.log, keeps the [SR] lines that report Repairing, Corrupted,
+    Cannot Repair or Repaired, and writes DateTime, LogLevel, Source and ResultString columns to
+    parsedcbs.csv, overwriting any earlier file. When no line matches, the file holds one
+    'No SFC Repairs or Corruption Found' row.
 
-# Define the regex patterns
-$linePattern = "^\s*\[SR\].*(Repairing|Corrupted|Cannot Repair|Repaired)"
-$parsingPattern = "^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]), (\w+)\s+(\w+)\s+(.*)"
+    The folder for parsedcbs.csv (R-24) is the first of: the -OutputPath parameter; the machine
+    environment variable SUPPORT_LOGS_PATH (read with [Environment]::GetEnvironmentVariable(name,
+    'Machine'), because the Tanium client service keeps the environment it started with); the
+    user's TEMP folder, or the machine TEMP folder when the script runs as SYSTEM. A missing
+    folder is created. The script never writes to the current directory. Earlier versions wrote
+    to C:\support\logs; pass -OutputPath C:\support\logs to keep that location.
 
-# Ensure output directory exists
-$outputDirectory = Split-Path -Path $outputFilePath -Parent
-if (-not (Test-Path -Path $outputDirectory)) {
-    New-Item -ItemType Directory -Path $outputDirectory | Out-Null
+.PARAMETER OutputPath
+    The folder that receives parsedcbs.csv. Default: SUPPORT_LOGS_PATH, else TEMP.
+
+.EXAMPLE
+    .\parseCBSLOG-Package.ps1
+
+    Writes parsedcbs.csv to SUPPORT_LOGS_PATH, or to TEMP when it is not set.
+
+.EXAMPLE
+    .\parseCBSLOG-Package.ps1 -OutputPath C:\support\logs -WhatIf
+
+    Reports that it would write C:\support\logs\parsedcbs.csv and writes nothing.
+
+.NOTES
+    Windows only. Needs read access to CBS.log. Supports -WhatIf and -Confirm (R-23). Compatible
+    with Windows PowerShell 5.1. The folder lookup is inlined so the package stays self-contained.
+#>
+
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [string]$OutputPath
+)
+
+function Get-EnvironmentValue {
+    # A separate function so tests can mock the environment.
+    param([string]$Name, [string]$Target)
+    [Environment]::GetEnvironmentVariable($Name, $Target)
 }
 
-# Read the cbs.log file and find lines that match the linePattern
-$matchingLines = Get-Content -Path $cbsLogFilePath | Where-Object { $_ -match $linePattern }
+function Test-RunningAsSystem {
+    # A separate function so tests can mock the identity.
+    [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+}
 
-# Initialize an empty array to store the parsed results as objects
-$results = @()
+function Resolve-SupportFolder {
+    # Parameter, else the machine variable, else the user's TEMP (the machine TEMP as SYSTEM).
+    param(
+        [string]$Path,
+        [Parameter(Mandatory)][ValidateSet('SUPPORT_PATH', 'SUPPORT_LOGS_PATH')][string]$VariableName
+    )
 
-# Iterate through the matching lines, parse them, and store them as objects in the results array
-$matchingLines | ForEach-Object {
-    if ($_ -match $parsingPattern) {
-        $dateTimeString = $Matches[1]
-        $dateTime = Get-Date -Date $dateTimeString
-        $rfc822DateTime = $dateTime.ToString("ddd, dd MMM yyyy HH:mm:ss zzz")
-        $logLevel = $Matches[2]
-        $source = $Matches[3]
-        $resultString = $Matches[4]
+    if (-not [string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $machineValue = Get-EnvironmentValue -Name $VariableName -Target 'Machine'
+    if (-not [string]::IsNullOrWhiteSpace($machineValue)) { return $machineValue }
+    $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
+    $temp = Get-EnvironmentValue -Name 'TEMP' -Target $target
+    if ([string]::IsNullOrWhiteSpace($temp)) {
+        throw "No output folder: no parameter, no machine $VariableName and no $target TEMP value."
+    }
+    $temp
+}
 
-        # Create an object with ordered properties and add it to the results array
-        $resultObject = [PSCustomObject]@{
-            DateTime = $rfc822DateTime
-            LogLevel = $logLevel
-            Source = $source
-            ResultString = $resultString
+function Invoke-CbsLogParse {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [string]$OutputPath,
+        [string]$CbsLogPath = 'C:\Windows\Logs\CBS\CBS.log'
+    )
+
+    $linePattern = "^\s*\[SR\].*(Repairing|Corrupted|Cannot Repair|Repaired)"
+    $parsingPattern = "^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]), (\w+)\s+(\w+)\s+(.*)"
+
+    $outputDirectory = $PSCmdlet.GetUnresolvedProviderPathFromPSPath((Resolve-SupportFolder -Path $OutputPath -VariableName 'SUPPORT_LOGS_PATH'))
+    $outputFilePath = [System.IO.Path]::Combine($outputDirectory, 'parsedcbs.csv')
+
+    $matchingLines = Get-Content -LiteralPath $CbsLogPath | Where-Object { $_ -match $linePattern }
+
+    $results = @()
+    $matchingLines | ForEach-Object {
+        if ($_ -match $parsingPattern) {
+            $dateTime = Get-Date -Date $Matches[1]
+            $results += [PSCustomObject]@{
+                DateTime = $dateTime.ToString("ddd, dd MMM yyyy HH:mm:ss zzz")
+                LogLevel = $Matches[2]
+                Source = $Matches[3]
+                ResultString = $Matches[4]
+            }
         }
-        $results += $resultObject
+    }
+
+    if ($results.Count -eq 0) {
+        $results += [PSCustomObject]@{
+            DateTime = (Get-Date).ToString("ddd, dd MMM yyyy HH:mm:ss zzz")
+            LogLevel = 'Information'
+            Source = 'Tanium Package'
+            ResultString = 'No SFC Repairs or Corruption Found'
+        }
+    }
+
+    $confirmed = $false
+    try {
+        $confirmed = $PSCmdlet.ShouldProcess($outputFilePath, 'Write the parsed CBS results as CSV')
+    }
+    catch {
+        # A non-interactive -Confirm throws; treat that as not confirmed.
+        Write-Warning "Writing $outputFilePath was not confirmed: $($_.Exception.Message)"
+    }
+    if ($confirmed) {
+        $null = [System.IO.Directory]::CreateDirectory($outputDirectory)
+        $results | Export-Csv -LiteralPath $outputFilePath -NoTypeInformation -Force -WhatIf:$false -Confirm:$false
     }
 }
 
-# Check if the $results array is empty
-if ($results.Count -eq 0) {
-    $dateTime = Get-Date
-    $rfc822DateTime = $dateTime.ToString("ddd, dd MMM yyyy HH:mm:ss zzz")    
-    # Create a custom object with ordered properties and the desired message
-    $noResultsObject = [PSCustomObject]@{
-        DateTime = $rfc822DateTime
-        LogLevel = 'Information'
-        Source = 'Tanium Package'
-        ResultString = 'No SFC Repairs or Corruption Found'
-    }
-
-    # Add the custom object to the $results array
-    $results += $noResultsObject
-}
-
-# Export the results array to the specified CSV file, overwriting if it already exists
-$results | Export-Csv -Path $outputFilePath -NoTypeInformation -Force
+Invoke-CbsLogParse -OutputPath $OutputPath
