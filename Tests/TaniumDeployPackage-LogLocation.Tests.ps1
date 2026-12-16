@@ -138,27 +138,27 @@ Describe 'Generated script log folder' -ForEach @(
         }
 
         It 'starts the transcript in TEMP with a warning when the log folder refuses it' {
-            # A folder where the transcript file should be makes Start-Transcript fail on every platform.
+            # Start-Transcript is mocked to refuse the log folder: Windows PowerShell 5.1 and
+            # PowerShell 7 fail on different paths, so a real blocked path is not portable.
             $LogFolder = Join-Path $TestDrive 'transcript-blocked'
-            $null = New-Item -ItemType Directory -Path (Join-Path $LogFolder 'Install-x.log') -Force -Confirm:$false
             $temp = Join-Path $TestDrive 'temp'
-            $null = New-Item -ItemType Directory -Path $temp -Force -Confirm:$false
             Mock Get-EnvironmentValue { if ("$Target/$Name" -eq 'Process/TEMP') { $temp } }
-            try { $output = @(Start-LogTranscript -FileName 'Install-x.log' 3>&1 6>$null) }
-            finally { $null = Stop-Transcript }
+            Mock Start-Transcript { if ($Path -like "$LogFolder*") { throw 'Access to the path is denied.' } }
+            $output = @(Start-LogTranscript -FileName 'Install-x.log' 3>&1)
             $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
             $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
             $result | Should -Be @((Join-Path $temp 'Install-x.log'))
-            Test-Path -LiteralPath (Join-Path $temp 'Install-x.log') -PathType Leaf | Should -BeTrue
+            Should -Invoke Start-Transcript -Times 1 -Exactly -ParameterFilter { $Path -eq (Join-Path $temp 'Install-x.log') -and $Append }
             $warnings | Should -HaveCount 1
             $warnings[0].Message | Should -BeLike "*$LogFolder*"
         }
 
         It 'throws when the transcript fails and the log folder already is TEMP' {
             $LogFolder = Join-Path $TestDrive 'temp-blocked'
-            $null = New-Item -ItemType Directory -Path (Join-Path $LogFolder 'Install-x.log') -Force -Confirm:$false
             Mock Get-EnvironmentValue { if ("$Target/$Name" -eq 'Process/TEMP') { $LogFolder } }
-            { Start-LogTranscript -FileName 'Install-x.log' 6>$null } | Should -Throw
+            Mock Start-Transcript { throw 'Access to the path is denied.' }
+            { Start-LogTranscript -FileName 'Install-x.log' 3>$null } | Should -Throw '*denied*'
+            Should -Invoke Start-Transcript -Times 1 -Exactly
         }
     }
 }
