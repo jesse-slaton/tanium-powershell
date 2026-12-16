@@ -931,6 +931,29 @@ Describe 'Get-WprLogDirectory and the default output folder (R-24)' {
             Test-Path -LiteralPath $dir -PathType Container | Should -BeTrue
         }
 
+        It 'creates a relative SUPPORT_PATH under the PowerShell location, not the process directory' {
+            $location = Join-Path $TestDrive 'ps-location'
+            $processDirectory = Join-Path $TestDrive 'process-directory'
+            $null = New-Item -ItemType Directory -Path $location
+            $null = New-Item -ItemType Directory -Path $processDirectory
+            $script:Machine['SUPPORT_PATH'] = 'support-relative'
+            $savedDirectory = [System.Environment]::CurrentDirectory
+            Push-Location -LiteralPath $location
+            try {
+                [System.Environment]::CurrentDirectory = $processDirectory
+                # SilentlyContinue: an unfixed run fails here; the assertions below report it.
+                $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -LogPath (Join-Path $TestDrive 'logs') -ErrorAction SilentlyContinue
+            }
+            finally {
+                [System.Environment]::CurrentDirectory = $savedDirectory
+                Pop-Location
+            }
+            $expected = Join-Path $location 'support-relative'
+            Test-Path -LiteralPath $expected -PathType Container | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $processDirectory 'support-relative') | Should -BeFalse
+            Split-Path -Parent $script:Captured | Should -Be $expected
+        }
+
         It 'uses the user TEMP when SUPPORT_PATH is unset, and the machine TEMP as SYSTEM' {
             $user = Join-Path $TestDrive 'user-temp'
             $machine = Join-Path $TestDrive 'machine-temp'

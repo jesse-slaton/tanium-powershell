@@ -62,7 +62,8 @@
     SUPPORT_PATH (read with [Environment]::GetEnvironmentVariable(name, 'Machine'), because the
     Tanium client service keeps the environment it started with), else the user's TEMP folder,
     or the machine TEMP folder when the script runs as SYSTEM. A missing folder chosen that way
-    is created (after ShouldProcess); an explicit OutputPath must already exist. Earlier versions
+    is created (after ShouldProcess), and a relative value is resolved against the PowerShell
+    location; an explicit OutputPath must already exist. Earlier versions
     defaulted to the user's Desktop; pass -OutputPath to keep a fixed location.
 
 .PARAMETER LogPath
@@ -550,7 +551,9 @@ function Invoke-WPRSensor {
         # A missing folder chosen by the lookup is created; an explicit OutputPath must exist.
         if ($outputIsDefault -and -not (Test-Path -LiteralPath $OutputPath -PathType Container)) {
             if ($PSCmdlet.ShouldProcess($OutputPath, 'Create WPR output directory')) {
-                $null = [System.IO.Directory]::CreateDirectory($OutputPath)
+                # Resolve against the PowerShell location first: the .NET API resolves a relative
+                # path against the process working directory, which can differ.
+                $null = [System.IO.Directory]::CreateDirectory($PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputPath))
             }
         }
 
