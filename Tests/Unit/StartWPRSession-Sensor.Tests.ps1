@@ -89,11 +89,11 @@ Describe 'StartWPRSession-Sensor.ps1' {
         $errors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$tokens, [ref]$errors)
         $actions = foreach ($call in $ast.FindAll({
-                param($node)
-                $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
-                $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
-                $node.Member.Value -eq 'ShouldProcess'
-            }, $true)) {
+                    param($node)
+                    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                    $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                    $node.Member.Value -eq 'ShouldProcess'
+                }, $true)) {
             $actionArg = $call.Arguments[1]
             if ($actionArg -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
                 $actionArg.Value
@@ -883,10 +883,80 @@ Describe 'Invoke-WPRSensor' {
     }
 }
 
-Describe 'Get-WprLogDirectory' {
-    It 'uses the fixed Tanium log root under CommonApplicationData' {
-        $expected = [System.IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData), 'Tanium', 'Logs', 'StartWPRSession')
-        Get-WprLogDirectory | Should -Be $expected
+Describe 'Get-WprLogDirectory and the default output folder (R-24)' {
+    BeforeEach {
+        $script:Machine = @{}
+        Mock Get-EnvironmentValue { if ($Target -eq 'Machine') { $script:Machine[$Name] } elseif ($Name -eq 'TEMP') { 'C:\Profile\Temp' } }
+        Mock Test-RunningAsSystem { $false }
+    }
+
+    It 'prefers the LogPath parameter over SUPPORT_LOGS_PATH' {
+        $script:Machine['SUPPORT_LOGS_PATH'] = 'C:\Support\Logs'
+        Get-WprLogDirectory -LogPath 'C:\Mine' | Should -Be 'C:\Mine'
+    }
+
+    It 'reads SUPPORT_LOGS_PATH from Machine scope when no parameter is given' {
+        $script:Machine['SUPPORT_LOGS_PATH'] = 'C:\Support\Logs'
+        Get-WprLogDirectory | Should -Be 'C:\Support\Logs'
+        Should -Invoke Get-EnvironmentValue -ParameterFilter { $Name -eq 'SUPPORT_LOGS_PATH' -and $Target -eq 'Machine' }
+    }
+
+    It 'falls back to the user TEMP, or the machine TEMP as SYSTEM' {
+        Get-WprLogDirectory | Should -Be 'C:\Profile\Temp'
+        Mock Test-RunningAsSystem { $true }
+        $script:Machine['TEMP'] = 'C:\Windows\Temp'
+        Get-WprLogDirectory | Should -Be 'C:\Windows\Temp'
+    }
+
+    Context 'Invoke-WPRSensor without -OutputPath' {
+        BeforeEach {
+            $script:Captured = $null
+            Mock InvokeWPRSession { $script:Captured = $OutputFile }
+        }
+
+        It 'records into SUPPORT_PATH, reading it from Machine scope' {
+            $dir = Join-Path $TestDrive 'support'
+            $null = New-Item -ItemType Directory -Path $dir
+            $script:Machine['SUPPORT_PATH'] = $dir
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU'
+            Split-Path -Parent $script:Captured | Should -Be $dir
+        }
+
+        It 'creates a missing SUPPORT_PATH folder, but not under -WhatIf' {
+            $dir = Join-Path $TestDrive 'support-new'
+            $script:Machine['SUPPORT_PATH'] = $dir
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -WhatIf
+            Test-Path -LiteralPath $dir | Should -BeFalse
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU'
+            Test-Path -LiteralPath $dir -PathType Container | Should -BeTrue
+        }
+
+        It 'uses the user TEMP when SUPPORT_PATH is unset, and the machine TEMP as SYSTEM' {
+            $user = Join-Path $TestDrive 'user-temp'
+            $machine = Join-Path $TestDrive 'machine-temp'
+            Mock Get-EnvironmentValue { if ($Name -eq 'TEMP') { if ($Target -eq 'Machine') { $machine } else { $user } } }
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU'
+            Split-Path -Parent $script:Captured | Should -Be $user
+            Mock Test-RunningAsSystem { $true }
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU'
+            Split-Path -Parent $script:Captured | Should -Be $machine
+        }
+
+        It 'still rejects an explicit empty OutputPath' {
+            $script:WprSessionFailed = $false
+            $script:Machine['SUPPORT_PATH'] = $TestDrive
+            # SilentlyContinue: the failure is the point; the test checks the flag, not the error stream.
+            $null = Invoke-WPRSensor -Duration '5m' -WprProfile 'CPU' -OutputPath '' -LogPath $TestDrive -ErrorAction SilentlyContinue
+            $script:WprSessionFailed | Should -BeTrue
+            Should -Invoke InvokeWPRSession -Times 0 -Exactly
+        }
+    }
+
+    It 'writes the error log to the LogPath parameter' {
+        $log = Join-Path $TestDrive 'logs-param'
+        # SilentlyContinue: the bad duration is the point; the test checks the log, not the error stream.
+        $null = Invoke-WPRSensor -Duration 'soon' -WprProfile 'CPU' -OutputPath $TestDrive -LogPath $log -ErrorAction SilentlyContinue
+        @(Get-ChildItem -LiteralPath $log -Filter '*.log').Count | Should -Be 1
     }
 }
 
