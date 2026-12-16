@@ -67,6 +67,26 @@ Describe 'Invoke-CbsLogParse' {
         Mock Test-RunningAsSystem { $false }
     }
 
+    It 'fails with a nonzero exit and writes no CSV when -Confirm cannot prompt' {
+        $child = @'
+param($ScriptPath, $Out, $Log)
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
+foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Test-RunningAsSystem { $false }
+Invoke-CbsLogParse -OutputPath $Out -CbsLogPath $Log -Confirm
+'@
+        $childPath = Join-Path $TestDrive 'confirm-child.ps1'
+        Set-Content -LiteralPath $childPath -Value $child
+        $exe = (Get-Process -Id $PID).Path
+        $ErrorActionPreference = 'Continue'
+        $null = & $exe -NoProfile -NonInteractive -File $childPath $script:Target.Path $script:Out $script:Log 2>&1
+        $LASTEXITCODE | Should -Not -Be 0
+        Test-Path -LiteralPath (Join-Path $script:Out 'parsedcbs.csv') | Should -BeFalse
+    }
+
     It 'writes parsedcbs.csv with its columns to the OutputPath parameter, creating a bracketed folder literally' {
         Invoke-CbsLogParse -OutputPath $script:Out -CbsLogPath $script:Log
         $rows = @(Import-Csv -LiteralPath (Join-Path $script:Out 'parsedcbs.csv'))

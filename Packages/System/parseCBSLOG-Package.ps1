@@ -106,13 +106,13 @@ function Invoke-CbsLogParse {
         }
     }
 
-    $confirmed = $false
     try {
         $confirmed = $PSCmdlet.ShouldProcess($outputFilePath, 'Write the parsed CBS results as CSV')
     }
     catch {
-        # A non-interactive -Confirm throws; treat that as not confirmed.
-        Write-Warning "Writing $outputFilePath was not confirmed: $($_.Exception.Message)"
+        # A non-interactive -Confirm throws. End the run with a nonzero exit so automation
+        # never reports success without the CSV.
+        throw "Could not confirm writing ${outputFilePath}: $($_.Exception.Message)"
     }
     if ($confirmed) {
         $null = [System.IO.Directory]::CreateDirectory($outputDirectory)
