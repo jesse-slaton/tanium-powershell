@@ -239,9 +239,6 @@
     'Packages/System/GetNETFrameworkVersionScript-Package.ps1' = @{
         'web-timeout' = 1
     }
-    'Packages/System/parseCBSLOG-Package.ps1' = @{
-        'literal-path' = 2
-    }
     'Packages/System/RepairWMI-Package.ps1' = @{
         'literal-path' = 2
         'silentlycontinue-comment' = 12
