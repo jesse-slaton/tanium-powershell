@@ -42,7 +42,9 @@ Describe 'Scripts take organization-specific values from parameters' {
         @{ Path = 'Packages/Security/Get-ClientAuthenticationCertsfromJSON-Package.ps1'; Param = 'InputDir'; Match = '\$VendorName' }
         @{ Path = 'Packages/General/WQL-LastModifiedExample-Package.ps1'; Param = 'JsonPath'; Match = '\$VendorName' }
         @{ Path = 'Sensors/GetOdbcDsnsToJSON.ps1'; Param = 'OutputDir'; Match = '\$VendorName' }
-        @{ Path = 'Admin/Get-AttachedMonitorInfo-Sensor.ps1'; Param = 'ManufacturerCsvPath'; Match = '\$VendorName' }
+        @{ Path = 'Admin/Get-AttachedMonitorInfo-Sensor.ps1'; Param = 'ManufacturerCsvPath'; Match = '^$' }
+        @{ Path = 'Admin/Get-AttachedMonitorInfo-Sensor.ps1'; Param = 'VendorName'; Match = '^$' }
+        @{ Path = 'Admin/Software/WinGetPackage/Get-WinGetPackage.ps1'; Param = 'OutputPath'; Match = '^\$PWD$' }
         @{ Path = 'Packages/General/Generate-InventoryReports-Package.ps1'; Param = 'InventoryCsv'; Match = 'Get-Location' }
         @{ Path = 'Packages/General/Generate-InventoryReports-Package.ps1'; Param = 'OutputPath'; Match = 'Get-Location' }
         @{ Path = 'Packages/Network/Create-ScriptInventory-Package.ps1'; Param = 'RootPath'; Match = 'Get-Location' }

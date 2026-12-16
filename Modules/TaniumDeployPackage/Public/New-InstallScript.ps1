@@ -86,6 +86,7 @@ function New-InstallScript {
     $logBaseName = $ProductId -replace '[\\/:*?"<>|]', '_'
     $successCodesStr = ($SuccessCodes | ForEach-Object { $_.ToString() }) -join ', '
 
+    $supportLogBlock = Get-SupportLogFolderBlock
     $script = @"
 <#
 .SYNOPSIS
@@ -111,7 +112,8 @@ param()
 `$ErrorActionPreference = 'Stop'
 
 # Set up logging
-`$LogPath = Join-Path `$env:TEMP "Install-$logBaseName.log"
+$supportLogBlock
+`$LogPath = Join-Path `$LogFolder "Install-$logBaseName.log"
 Start-Transcript -Path `$LogPath -Append
 
 try {
@@ -131,7 +133,8 @@ try {
     throw "No installer file found in package. This package must be rebuilt with -DownloadInstallers flag or Tanium Server must download the installer first."
 
 "@
-    } else {
+    }
+    else {
         # Installer file provided - normal installation flow
         $script += @"
 
@@ -148,40 +151,43 @@ try {
 
 "@
 
-    # Add installation command
-    if ($InstallCommand) {
-        # Custom install command provided
-        $cmdToExecute = $InstallCommand -replace '\{InstallerPath\}', '$InstallerPath'
+        # Add installation command
+        if ($InstallCommand) {
+            # Custom install command provided
+            $cmdToExecute = $InstallCommand -replace '\{InstallerPath\}', '$InstallerPath'
 
-        if ($cmdToExecute -match '^\$') {
-            # Command is a variable (like $InstallerPath)
-            $script += @"
+            if ($cmdToExecute -match '^\$') {
+                # Command is a variable (like $InstallerPath)
+                $script += @"
     # Execute installation
     Write-Host "Running: `$InstallerPath $InstallSwitches"
     `$Process = Start-Process -FilePath `$InstallerPath -ArgumentList '$InstallSwitches' -Wait -PassThru -NoNewWindow
     `$ExitCode = `$Process.ExitCode
 
 "@
-        } elseif ($cmdToExecute -match 'Add-AppxPackage') {
-            # PowerShell command for AppX
-            $script += @"
+            }
+            elseif ($cmdToExecute -match 'Add-AppxPackage') {
+                # PowerShell command for AppX
+                $script += @"
     # Execute installation
     Write-Host "Running: Add-AppxPackage -Path `$InstallerPath"
     Add-AppxPackage -Path `$InstallerPath
     `$ExitCode = `$LASTEXITCODE
 
 "@
-        } else {
-            # External command like msiexec.exe, wusa.exe, dism.exe
-            $script += @"
+            }
+            else {
+                # External command like msiexec.exe, wusa.exe, dism.exe
+                $script += @"
     # Execute installation
     Write-Host "Running: $cmdToExecute $InstallSwitches"
     `$Process = Start-Process -FilePath '$cmdToExecute' -ArgumentList '$InstallSwitches' -Wait -PassThru -NoNewWindow
     `$ExitCode = `$Process.ExitCode
 
 "@
+            }
         }
-        } else {
+        else {
             # Fallback: try to run installer directly
             $script += @"
     # Execute installation

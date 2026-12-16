@@ -51,6 +51,7 @@ function New-MsixRemoveScript {
     $sanitizedName = $PackageName -replace '[\\/:*?"<>|]', '_'
     $logBaseName = $PackageId -replace '[\\/:*?"<>|]', '_'
 
+    $supportLogBlock = Get-SupportLogFolderBlock
     $script = @"
 <#
 .SYNOPSIS
@@ -71,7 +72,8 @@ param()
 `$ErrorActionPreference = 'Stop'
 
 # Set up logging
-`$LogPath = Join-Path `$env:TEMP "Remove-$logBaseName.log"
+$supportLogBlock
+`$LogPath = Join-Path `$LogFolder "Remove-$logBaseName.log"
 Start-Transcript -Path `$LogPath -Append
 
 try {
@@ -87,7 +89,8 @@ try {
     `$InstalledPackage = Get-AppxPackage -Name "$PackageFamilyName" -ErrorAction SilentlyContinue
 
 "@
-    } else {
+    }
+    else {
         $script += @"
     `$InstalledPackage = Get-AppxPackage -Name "*$PackageId*" -ErrorAction SilentlyContinue
 

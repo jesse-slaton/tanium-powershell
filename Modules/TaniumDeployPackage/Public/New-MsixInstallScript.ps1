@@ -57,6 +57,7 @@ function New-MsixInstallScript {
     $sanitizedName = $PackageName -replace '[\\/:*?"<>|]', '_'
     $logBaseName = $PackageId -replace '[\\/:*?"<>|]', '_'
 
+    $supportLogBlock = Get-SupportLogFolderBlock
     $script = @"
 <#
 .SYNOPSIS
@@ -79,7 +80,8 @@ param()
 `$ErrorActionPreference = 'Stop'
 
 # Set up logging
-`$LogPath = Join-Path `$env:TEMP "Install-$logBaseName.log"
+$supportLogBlock
+`$LogPath = Join-Path `$LogFolder "Install-$logBaseName.log"
 Start-Transcript -Path `$LogPath -Append
 
 try {
@@ -107,7 +109,8 @@ try {
                 $script += @"
             Add-AppxProvisionedPackage -Online -PackagePath `$DepPath -SkipLicense -ErrorAction SilentlyContinue | Out-Null
 "@
-            } else {
+            }
+            else {
                 $script += @"
             Add-AppxPackage -Path `$DepPath -ErrorAction SilentlyContinue | Out-Null
 "@
@@ -156,7 +159,8 @@ try {
     `$ExitCode = `$LASTEXITCODE
 
 "@
-    } else {
+    }
+    else {
         $script += @"
     # User scope: Use Add-AppxPackage for current user
     Add-AppxPackage -Path `$PackagePath

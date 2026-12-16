@@ -32,6 +32,7 @@
                 './Tests/Repository.Tests.ps1'
                 './Tests/ScrubbedDefaults.Tests.ps1'
                 './Tests/Smoke.Tests.ps1'
+                './Tests/TaniumDeployPackage-LogLocation.Tests.ps1'
                 './Tests/TestHelpers.Tests.ps1'
                 './Tests/Unit/Add-TaniumClientDeploySelfService-Package.Tests.ps1'
                 './Tests/Unit/BulkSNTix-Package.Tests.ps1'
