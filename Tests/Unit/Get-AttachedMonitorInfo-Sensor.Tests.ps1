@@ -30,13 +30,13 @@ public class TestCimLikeException : System.Exception {
         Mock Get-CimInstance {
             $name = if ($ComputerName) { $ComputerName } else { 'LOCAL' }
             [pscustomobject]@{
-                InstanceName           = "DISPLAY\HPN3401\$name"
-                ManufacturerName       = ConvertTo-EdidBytes 'HPN'
-                UserFriendlyName       = ConvertTo-EdidBytes 'HP E243i'
+                InstanceName = "DISPLAY\HPN3401\$name"
+                ManufacturerName = ConvertTo-EdidBytes 'HPN'
+                UserFriendlyName = ConvertTo-EdidBytes 'HP E243i'
                 UserFriendlyNameLength = 8
-                SerialNumberID         = ConvertTo-EdidBytes $name
-                WeekOfManufacture      = 29
-                YearOfManufacture      = 2017
+                SerialNumberID = ConvertTo-EdidBytes $name
+                WeekOfManufacture = 29
+                YearOfManufacture = 2017
             }
         } -ParameterFilter { $ClassName -eq 'WMIMonitorID' }
         Mock Get-CimInstance { [pscustomobject]@{ MaxHorizontalImageSize = 52; MaxVerticalImageSize = 32 } } -ParameterFilter { $ClassName -eq 'WmiMonitorBasicDisplayParams' }
@@ -90,22 +90,22 @@ Describe 'Get-MonitorInfo' {
         Mock Get-CimInstance {
             @(
                 [pscustomobject]@{
-                    InstanceName           = 'DISPLAY\HPN3401\A'
-                    ManufacturerName       = ConvertTo-EdidBytes 'HPN'
-                    UserFriendlyName       = ConvertTo-EdidBytes 'HP E243i'
+                    InstanceName = 'DISPLAY\HPN3401\A'
+                    ManufacturerName = ConvertTo-EdidBytes 'HPN'
+                    UserFriendlyName = ConvertTo-EdidBytes 'HP E243i'
                     UserFriendlyNameLength = 8
-                    SerialNumberID         = ConvertTo-EdidBytes 'SERA'
-                    WeekOfManufacture      = 29
-                    YearOfManufacture      = 2017
+                    SerialNumberID = ConvertTo-EdidBytes 'SERA'
+                    WeekOfManufacture = 29
+                    YearOfManufacture = 2017
                 }
                 [pscustomobject]@{
-                    InstanceName           = 'DISPLAY\DEL1234\B'
-                    ManufacturerName       = ConvertTo-EdidBytes 'DEL'
-                    UserFriendlyName       = ConvertTo-EdidBytes 'Dell U2412M'
+                    InstanceName = 'DISPLAY\DEL1234\B'
+                    ManufacturerName = ConvertTo-EdidBytes 'DEL'
+                    UserFriendlyName = ConvertTo-EdidBytes 'Dell U2412M'
                     UserFriendlyNameLength = 10
-                    SerialNumberID         = ConvertTo-EdidBytes 'SERB'
-                    WeekOfManufacture      = 30
-                    YearOfManufacture      = 2018
+                    SerialNumberID = ConvertTo-EdidBytes 'SERB'
+                    WeekOfManufacture = 30
+                    YearOfManufacture = 2018
                 }
             )
         } -ParameterFilter { $ClassName -eq 'WMIMonitorID' }
@@ -164,6 +164,39 @@ Describe 'Get-MonitorInfo' {
     It 'passes -OperationTimeoutSec to every Get-CimInstance call' {
         $null = Get-MonitorInfo -Computer 'PC01' -ManufacturerHash @{ HPN = 'HP' }
         Should -Invoke Get-CimInstance -Times 4 -Exactly -ParameterFilter { $OperationTimeoutSec -eq 30 }
+    }
+}
+
+Describe 'Get-AttachedMonitorInfo-Sensor.ps1 dictionary selection' {
+    # Runs the whole script. Test-Path and Import-Csv are mocked, so the test records which CSV
+    # path the script probes and sees the CSV's entry win over the built-in table.
+    BeforeEach {
+        Set-MonitorMock
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*.csv' }
+        Mock Import-Csv { [pscustomobject]@{ '#Fields:ID' = 'HPN'; Manufacturer = 'FromCsv' } }
+        $script:ExplicitCsv = Join-Path $TestDrive 'explicit.csv'
+        $script:Computer = 'PC01'
+    }
+
+    It 'reads no CSV and uses the built-in table when neither dictionary parameter is passed' {
+        $result = @(& $script:Target.Path -ComputerName $script:Computer)
+        $result | Should -HaveCount 1
+        $result[0].Manufacturer | Should -Not -Be 'FromCsv'
+        Should -Invoke Test-Path -Times 0 -Exactly -ParameterFilter { $LiteralPath -like '*.csv' }
+        Should -Invoke Import-Csv -Times 0 -Exactly
+    }
+
+    It 'reads the VendorName folder dictionary when only -VendorName is passed' {
+        $result = @(& $script:Target.Path -ComputerName $script:Computer -VendorName 'Acme')
+        $result[0].Manufacturer | Should -Be 'FromCsv'
+        Should -Invoke Test-Path -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\Acme\Dictionaries\edid_manufacturers.csv' }
+    }
+
+    It 'reads -ManufacturerCsvPath, not the -VendorName path, when both are passed' {
+        $result = @(& $script:Target.Path -ComputerName $script:Computer -ManufacturerCsvPath $script:ExplicitCsv -VendorName 'Acme')
+        $result[0].Manufacturer | Should -Be 'FromCsv'
+        Should -Invoke Test-Path -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $script:ExplicitCsv }
+        Should -Invoke Test-Path -Times 0 -Exactly -ParameterFilter { $LiteralPath -like '*Acme*' }
     }
 }
 
