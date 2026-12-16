@@ -72,6 +72,16 @@ Describe 'New-RemoveScript KBNumber' {
         Test-ScriptParses -Text $text | Should -BeTrue
     }
 
+    It 'derives the number when KBNumber is blank (<Label>)' -TestCases @(
+        @{ Label = 'empty'; Value = '' }
+        @{ Label = 'spaces'; Value = '   ' }
+        @{ Label = 'tab'; Value = "`t" }
+    ) {
+        $text = New-RemoveScript -KB 'KB5000001' -KBNumber $Value @script:Common
+        $text | Should -Match ([regex]::Escape('$KBNumber = "5000001"'))
+        Test-ScriptParses -Text $text | Should -BeTrue
+    }
+
     It 'keeps an explicit KBNumber' {
         $text = New-RemoveScript -KB 'KB5000001' -KBNumber '9999999' @script:Common
         $text | Should -Match ([regex]::Escape('$KBNumber = "9999999"'))
