@@ -139,7 +139,8 @@ $TaniumModulePath = Join-Path $PSScriptRoot "..\..\..\Modules\TaniumDeployPackag
 if (Test-Path $TaniumModulePath) {
     Import-Module $TaniumModulePath -Force
     Write-Verbose "Imported TaniumDeployPackage module"
-} else {
+}
+else {
     Write-Error "Could not find TaniumDeployPackage module at: $TaniumModulePath"
     Write-Host "Please ensure the module is available at the expected path."
     exit 1
@@ -158,11 +159,13 @@ if ($MSCatalogModule) {
     if (Test-Path $GetUpdateLinksPath) {
         . $GetUpdateLinksPath
         Write-Verbose "Imported Get-UpdateLinks from MSCatalogLTS module"
-    } else {
+    }
+    else {
         Write-Error "Could not find Get-UpdateLinks.ps1 in MSCatalogLTS module at: $GetUpdateLinksPath"
         exit 1
     }
-} else {
+}
+else {
     Write-Error "MSCatalogLTS module not loaded"
     exit 1
 }
@@ -267,7 +270,8 @@ try {
     # Determine which URLs to download
     $linksToDownload = if ($DownloadAll) {
         $downloadLinks
-    } else {
+    }
+    else {
         @($downloadLinks[0])
     }
 
@@ -304,7 +308,8 @@ try {
         if ($success) {
             $downloadedFiles += Get-Item $destinationFile
             $downloadUrls += $url
-        } else {
+        }
+        else {
             Write-Error "Failed to download $fileName"
             exit 1
         }
@@ -333,7 +338,7 @@ try {
     # Generate remove script
     Write-Host "Generating remove script..." -ForegroundColor Cyan
     $removeScriptName = "Remove-KB$KBNumber.ps1"
-    $removeScript = New-RemoveScript -KB $KB -KBNumber $KBNumber `
+    $removeScript = New-RemoveScript -KB $KB `
         -Title $selectedUpdate.Title -Classification $selectedUpdate.Classification `
         -Products $selectedUpdate.Products
 
