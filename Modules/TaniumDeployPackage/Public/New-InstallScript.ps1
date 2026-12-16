@@ -113,8 +113,7 @@ param()
 
 # Set up logging
 $supportLogBlock
-`$LogPath = Join-Path `$LogFolder "Install-$logBaseName.log"
-Start-Transcript -Path `$LogPath -Append
+`$LogPath = Start-LogTranscript -FileName "Install-$logBaseName.log"
 
 try {
     Write-Host "Installing $ProductName $ProductVersion..."

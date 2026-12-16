@@ -73,8 +73,7 @@ param()
 
 # Set up logging
 $supportLogBlock
-`$LogPath = Join-Path `$LogFolder "Remove-$logBaseName.log"
-Start-Transcript -Path `$LogPath -Append
+`$LogPath = Start-LogTranscript -FileName "Remove-$logBaseName.log"
 
 try {
     Write-Host "Removing $PackageName..."

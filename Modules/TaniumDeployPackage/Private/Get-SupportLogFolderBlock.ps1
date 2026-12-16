@@ -10,10 +10,12 @@ function Get-SupportLogFolderBlock {
         The text is a literal, so nothing in it expands here; it expands in the generated script
         when that script runs. It is Windows PowerShell 5.1 compatible and self-contained. A
         folder that cannot be created falls back to TEMP with a warning, so a bad
-        SUPPORT_LOGS_PATH never stops an install or removal.
+        SUPPORT_LOGS_PATH never stops an install or removal. Start-LogTranscript does the same for
+        a folder that exists but refuses the transcript.
 
     .OUTPUTS
-        String of PowerShell statements that leaves the folder in $LogFolder.
+        String of PowerShell statements that leaves the folder in $LogFolder and defines
+        Start-LogTranscript.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -47,6 +49,11 @@ function Resolve-SupportFolder {
     $temp
 }
 
+function Get-TempFolder {
+    $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
+    Get-EnvironmentValue -Name 'TEMP' -Target $target
+}
+
 function Get-LogFolder {
     # A log folder that cannot be created must not stop the install or removal: warn and
     # log to TEMP instead, as these scripts did before SUPPORT_LOGS_PATH was honored.
@@ -56,9 +63,26 @@ function Get-LogFolder {
         return $folder
     }
     catch {
-        $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
-        $fallback = Get-EnvironmentValue -Name 'TEMP' -Target $target
+        $fallback = Get-TempFolder
         Write-Warning "Could not create the log folder ${folder}: $($_.Exception.Message) Logging to $fallback instead."
+        return $fallback
+    }
+}
+
+function Start-LogTranscript {
+    # An existing folder can still refuse the transcript (no write access, a locked file):
+    # warn and start it in TEMP instead. Returns the path the transcript writes to.
+    param([Parameter(Mandatory)][string]$FileName)
+    $path = Join-Path $LogFolder $FileName
+    try {
+        Start-Transcript -Path $path -Append -ErrorAction Stop | Out-Host
+        return $path
+    }
+    catch {
+        $fallback = Join-Path (Get-TempFolder) $FileName
+        if ($fallback -eq $path) { throw }
+        Write-Warning "Could not start the transcript at ${path}: $($_.Exception.Message) Logging to $fallback instead."
+        Start-Transcript -Path $fallback -Append -ErrorAction Stop | Out-Host
         return $fallback
     }
 }

@@ -11,10 +11,10 @@ BeforeAll {
     Import-Module $modulePath -Force
 
     function script:Get-GeneratedLogFunctionBlock {
-        # Dot-sourceable text of the generated script's four lookup functions.
+        # Dot-sourceable text of the generated script's lookup and transcript functions.
         param([string]$Text)
         $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$null)
-        $names = 'Get-EnvironmentValue', 'Test-RunningAsSystem', 'Resolve-SupportFolder', 'Get-LogFolder'
+        $names = 'Get-EnvironmentValue', 'Test-RunningAsSystem', 'Resolve-SupportFolder', 'Get-TempFolder', 'Get-LogFolder', 'Start-LogTranscript'
         $definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true)
         ($definitions | ForEach-Object { $_.Extent.Text }) -join "`n"
     }
@@ -60,12 +60,13 @@ Describe 'Generated script log folder' -ForEach @(
     }
 
     It '<Name> keeps the transcript file name, sanitization and append behavior' {
-        $script:Text | Should -Match ([regex]::Escape("`$LogPath = Join-Path `$LogFolder `"$Prefix-$BaseName.log`""))
-        $script:Text | Should -Match ([regex]::Escape('Start-Transcript -Path $LogPath -Append'))
+        $script:Text | Should -Match ([regex]::Escape("`$LogPath = Start-LogTranscript -FileName `"$Prefix-$BaseName.log`""))
+        $script:Text | Should -Match ([regex]::Escape('Start-Transcript -Path $path -Append -ErrorAction Stop'))
     }
 
     It '<Name> defines the lookup before it starts the transcript' {
-        $script:Text.IndexOf('function Resolve-SupportFolder') | Should -BeLessThan $script:Text.IndexOf('Start-Transcript')
+        $script:Text.IndexOf('function Resolve-SupportFolder') | Should -BeLessThan $script:Text.IndexOf('$LogPath = Start-LogTranscript')
+        $script:Text.IndexOf('function Start-LogTranscript') | Should -BeLessThan $script:Text.IndexOf('$LogPath = Start-LogTranscript')
     }
 
     Context 'the extracted lookup' {
@@ -125,6 +126,39 @@ Describe 'Generated script log folder' -ForEach @(
             $result | Should -Be @('C:\Profile\Temp')
             $warnings | Should -HaveCount 1
             $warnings[0].Message | Should -BeLike "*$folder*"
+        }
+
+        It 'starts the transcript in the log folder' {
+            $LogFolder = Join-Path $TestDrive 'transcript-ok'
+            $null = New-Item -ItemType Directory -Path $LogFolder -Force -Confirm:$false
+            try { $result = @(Start-LogTranscript -FileName 'Install-x.log' 6>$null) }
+            finally { $null = Stop-Transcript }
+            $result | Should -Be @((Join-Path $LogFolder 'Install-x.log'))
+            Test-Path -LiteralPath (Join-Path $LogFolder 'Install-x.log') -PathType Leaf | Should -BeTrue
+        }
+
+        It 'starts the transcript in TEMP with a warning when the log folder refuses it' {
+            # A folder where the transcript file should be makes Start-Transcript fail on every platform.
+            $LogFolder = Join-Path $TestDrive 'transcript-blocked'
+            $null = New-Item -ItemType Directory -Path (Join-Path $LogFolder 'Install-x.log') -Force -Confirm:$false
+            $temp = Join-Path $TestDrive 'temp'
+            $null = New-Item -ItemType Directory -Path $temp -Force -Confirm:$false
+            Mock Get-EnvironmentValue { if ("$Target/$Name" -eq 'Process/TEMP') { $temp } }
+            try { $output = @(Start-LogTranscript -FileName 'Install-x.log' 3>&1 6>$null) }
+            finally { $null = Stop-Transcript }
+            $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+            $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+            $result | Should -Be @((Join-Path $temp 'Install-x.log'))
+            Test-Path -LiteralPath (Join-Path $temp 'Install-x.log') -PathType Leaf | Should -BeTrue
+            $warnings | Should -HaveCount 1
+            $warnings[0].Message | Should -BeLike "*$LogFolder*"
+        }
+
+        It 'throws when the transcript fails and the log folder already is TEMP' {
+            $LogFolder = Join-Path $TestDrive 'temp-blocked'
+            $null = New-Item -ItemType Directory -Path (Join-Path $LogFolder 'Install-x.log') -Force -Confirm:$false
+            Mock Get-EnvironmentValue { if ("$Target/$Name" -eq 'Process/TEMP') { $LogFolder } }
+            { Start-LogTranscript -FileName 'Install-x.log' 6>$null } | Should -Throw
         }
     }
 }
