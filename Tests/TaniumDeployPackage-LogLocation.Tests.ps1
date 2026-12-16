@@ -11,10 +11,10 @@ BeforeAll {
     Import-Module $modulePath -Force
 
     function script:Get-GeneratedLogFunctionBlock {
-        # Dot-sourceable text of the generated script's three lookup functions.
+        # Dot-sourceable text of the generated script's four lookup functions.
         param([string]$Text)
         $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$null)
-        $names = 'Get-EnvironmentValue', 'Test-RunningAsSystem', 'Resolve-SupportFolder'
+        $names = 'Get-EnvironmentValue', 'Test-RunningAsSystem', 'Resolve-SupportFolder', 'Get-LogFolder'
         $definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true)
         ($definitions | ForEach-Object { $_.Extent.Text }) -join "`n"
     }
@@ -55,7 +55,7 @@ Describe 'Generated script log folder' -ForEach @(
         $script:Text | Should -Match ([regex]::Escape("[Environment]::GetEnvironmentVariable(`$Name, `$Target)"))
         $script:Text | Should -Match ([regex]::Escape("Resolve-SupportFolder -VariableName 'SUPPORT_LOGS_PATH'"))
         $script:Text | Should -Match ([regex]::Escape("`$machineValue = Get-EnvironmentValue -Name `$VariableName -Target 'Machine'"))
-        $script:Text | Should -Match ([regex]::Escape('$LogFolder = Resolve-SupportFolder'))
+        $script:Text | Should -Match ([regex]::Escape('$LogFolder = Get-LogFolder'))
         $script:Text | Should -Not -Match '\$env:TEMP'
     }
 
@@ -109,11 +109,22 @@ Describe 'Generated script log folder' -ForEach @(
         It 'creates the folder the lookup returns when it is missing' {
             $folder = Join-Path $TestDrive 'logs\sub'
             Mock Get-EnvironmentValue { if ($Name -eq 'SUPPORT_LOGS_PATH') { $folder } }
-            $tail = [regex]::Match($script:Text, '(?s)\$LogFolder = Resolve-SupportFolder[^\r\n]*\r?\n\$null = [^\r\n]*').Value
-            $tail | Should -Not -BeNullOrEmpty
-            . ([scriptblock]::Create($tail))
-            $LogFolder | Should -Be $folder
+            Get-LogFolder | Should -Be $folder
             Test-Path -LiteralPath $folder -PathType Container | Should -BeTrue
+        }
+
+        It 'logs to TEMP with a warning when the folder cannot be created' {
+            # A file where a parent folder should be makes CreateDirectory fail on every platform.
+            $blocker = Join-Path $TestDrive 'blocker'
+            Set-Content -LiteralPath $blocker -Value 'x' -Confirm:$false
+            $folder = Join-Path $blocker 'logs'
+            Mock Get-EnvironmentValue { switch ("$Target/$Name") { 'Machine/SUPPORT_LOGS_PATH' { $folder } 'Process/TEMP' { 'C:\Profile\Temp' } } }
+            $output = @(Get-LogFolder 3>&1)
+            $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+            $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+            $result | Should -Be @('C:\Profile\Temp')
+            $warnings | Should -HaveCount 1
+            $warnings[0].Message | Should -BeLike "*$folder*"
         }
     }
 }

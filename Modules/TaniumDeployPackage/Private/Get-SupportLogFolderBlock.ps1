@@ -8,7 +8,9 @@ function Get-SupportLogFolderBlock {
         the user's TEMP (the machine TEMP when the script runs as SYSTEM). The machine scope is
         read directly because the Tanium client service keeps the environment it started with.
         The text is a literal, so nothing in it expands here; it expands in the generated script
-        when that script runs. It is Windows PowerShell 5.1 compatible and self-contained.
+        when that script runs. It is Windows PowerShell 5.1 compatible and self-contained. A
+        folder that cannot be created falls back to TEMP with a warning, so a bad
+        SUPPORT_LOGS_PATH never stops an install or removal.
 
     .OUTPUTS
         String of PowerShell statements that leaves the folder in $LogFolder.
@@ -45,7 +47,22 @@ function Resolve-SupportFolder {
     $temp
 }
 
-$LogFolder = Resolve-SupportFolder -VariableName 'SUPPORT_LOGS_PATH'
-$null = [System.IO.Directory]::CreateDirectory($LogFolder)
+function Get-LogFolder {
+    # A log folder that cannot be created must not stop the install or removal: warn and
+    # log to TEMP instead, as these scripts did before SUPPORT_LOGS_PATH was honored.
+    $folder = Resolve-SupportFolder -VariableName 'SUPPORT_LOGS_PATH'
+    try {
+        $null = [System.IO.Directory]::CreateDirectory($folder)
+        return $folder
+    }
+    catch {
+        $target = if (Test-RunningAsSystem) { 'Machine' } else { 'Process' }
+        $fallback = Get-EnvironmentValue -Name 'TEMP' -Target $target
+        Write-Warning "Could not create the log folder ${folder}: $($_.Exception.Message) Logging to $fallback instead."
+        return $fallback
+    }
+}
+
+$LogFolder = Get-LogFolder
 '@
 }
