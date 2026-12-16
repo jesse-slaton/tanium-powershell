@@ -101,6 +101,7 @@
 [CmdletBinding()]
 param (
     [Parameter(ValueFromPipeline = $True, ValueFromPipelineByPropertyName = $True)]
+    [Alias('Name', 'DNSHostName')]
     [String[]]$ComputerName = $env:ComputerName,
 
     [ValidateSet('Object', 'Delimited')]
@@ -119,7 +120,8 @@ begin {
         #>
         [CmdletBinding()]
         param (
-            [string]$Computer,
+            [Alias('Computer')]
+            [string]$ComputerName,
 
             [ValidateSet('Object', 'Delimited')]
             [string]$OutputFormat = 'Object',
@@ -159,8 +161,8 @@ begin {
 
         #Query the local computer directly; pass -ComputerName (WinRM) only for a remote computer.
         $CimTarget = @{}
-        if ($Computer -notin @($env:ComputerName, '.', 'localhost')) {
-            $CimTarget.ComputerName = $Computer
+        if ($ComputerName -notin @($env:ComputerName, '.', 'localhost')) {
+            $CimTarget.ComputerName = $ComputerName
         }
 
         #Grabs the Monitor objects from WMI
@@ -174,13 +176,13 @@ begin {
             #data (common on virtual machines and servers): that means no monitors, not a failure.
             $NativeErrorCode = $_.Exception.PSObject.Properties['NativeErrorCode']
             if ($NativeErrorCode -and "$($NativeErrorCode.Value)" -eq 'NotSupported') {
-                Write-Verbose "No monitor data on ${Computer}: WMI reports the monitor classes as not supported."
+                Write-Verbose "No monitor data on ${ComputerName}: WMI reports the monitor classes as not supported."
                 return
             }
             #Non-terminating, so the other computers are still queried; a caller's -ErrorAction Stop
             #makes it terminating and ends the run at this computer, as usual in PowerShell.
-            Write-Error -Message "Cannot read monitor data from ${Computer}: $($_.Exception.Message)" `
-                -Exception $_.Exception -Category ReadError -TargetObject $Computer
+            Write-Error -Message "Cannot read monitor data from ${ComputerName}: $($_.Exception.Message)" `
+                -Exception $_.Exception -Category ReadError -TargetObject $ComputerName
             return
         }
 
@@ -259,7 +261,7 @@ begin {
             #Creates a custom monitor object, with a Computer property when -IncludeComputer is set.
             If ($IncludeComputer) {
                 $Monitor_Obj = [PSCustomObject]@{
-                    Computer = $Computer
+                    Computer = $ComputerName
                     Manufacturer = $Mon_Manufacturer_Friendly
                     Model = $Mon_Model
                     SerialNumber = $Mon_Serial_Number
@@ -390,6 +392,6 @@ process {
 
     #Takes each computer specified and runs the following code:
     ForEach ($Computer in $ComputerName) {
-        Get-MonitorInfo -Computer $Computer -OutputFormat $OutputFormat -ManufacturerHash $ManufacturerHash -IncludeComputer:$IncludeComputer
+        Get-MonitorInfo -ComputerName $Computer -OutputFormat $OutputFormat -ManufacturerHash $ManufacturerHash -IncludeComputer:$IncludeComputer
     } #End ForEach Computer
 }

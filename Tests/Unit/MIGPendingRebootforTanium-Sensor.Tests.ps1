@@ -19,4 +19,40 @@ Describe 'MIGPendingRebootforTanium-Sensor.ps1 Tests' {
             $parse.ErrorCount | Should -Be 0 -Because ($parse.Errors -join '; ')
         }
     }
+
+    Context 'Log path parameter' {
+        BeforeAll {
+            Register-CommandStub -Name Get-WmiObject -Parameter Class, Property, ComputerName
+            . (Get-ScriptFunctionDefinition -Path $script:Target.Path)
+        }
+
+        BeforeEach {
+            Mock Get-WmiObject { throw 'WMI unavailable' }
+            Mock Write-Warning { }
+            Mock Out-File { }
+            $script:Computer = 'PC01'
+        }
+
+        It 'declares LogPath with ErrorLog as its alias' {
+            $parameter = (Get-Command Get-PendingReboot).Parameters['LogPath']
+            $parameter | Should -Not -BeNullOrEmpty
+            $parameter.Aliases | Should -Contain 'ErrorLog'
+            (Get-Command Get-PendingReboot).Parameters.ContainsKey('ErrorLog') | Should -BeFalse
+        }
+
+        It 'appends the error to the file named by -<Name>' -TestCases @(
+            @{ Name = 'LogPath' }
+            @{ Name = 'ErrorLog' }
+        ) {
+            $log = Join-Path $TestDrive 'pending.log'
+            $arguments = @{ ComputerName = $script:Computer; $Name = $log }
+            $null = Get-PendingReboot @arguments
+            Should -Invoke Out-File -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $log -and $Append }
+        }
+
+        It 'writes no log when no path is given' {
+            $null = Get-PendingReboot -ComputerName $script:Computer
+            Should -Invoke Out-File -Times 0 -Exactly
+        }
+    }
 }

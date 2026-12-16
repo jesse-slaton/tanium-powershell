@@ -200,6 +200,52 @@ Describe 'Get-AttachedMonitorInfo-Sensor.ps1 dictionary selection' {
     }
 }
 
+Describe 'Get-AttachedMonitorInfo-Sensor.ps1 parameter names' {
+    BeforeEach { Set-MonitorMock }
+
+    It 'names the helper parameter ComputerName and keeps Computer as an alias' {
+        $parameter = (Get-Command Get-MonitorInfo).Parameters['ComputerName']
+        $parameter | Should -Not -BeNullOrEmpty
+        $parameter.Aliases | Should -Contain 'Computer'
+        (Get-Command Get-MonitorInfo).Parameters.ContainsKey('Computer') | Should -BeFalse
+    }
+
+    It 'binds the helper by -<Name> and keeps the Computer output property' -TestCases @(
+        @{ Name = 'ComputerName' }
+        @{ Name = 'Computer' }
+    ) {
+        $arguments = @{ $Name = 'PC01'; ManufacturerHash = @{ HPN = 'HP' }; IncludeComputer = $true }
+        $result = Get-MonitorInfo @arguments
+        $result.Computer | Should -Be 'PC01'
+    }
+
+    It 'gives the script ComputerName the Name and DNSHostName aliases' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:Target.Path, [ref]$null, [ref]$null)
+        $parameter = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ComputerName' })
+        $parameter.Count | Should -Be 1
+        $alias = @($parameter[0].Attributes | Where-Object { $_.TypeName.Name -eq 'Alias' })
+        $alias.Count | Should -Be 1
+        $values = @($alias[0].PositionalArguments | ForEach-Object { $_.Value })
+        $values | Should -Contain 'Name'
+        $values | Should -Contain 'DNSHostName'
+    }
+
+    It 'binds piped objects by their <Property> property' -TestCases @(
+        @{ Property = 'Name' }
+        @{ Property = 'DNSHostName' }
+        @{ Property = 'ComputerName' }
+    ) {
+        # The script runs with Get-CimInstance mocked, so no machine is queried.
+        $objects = @(
+            [pscustomobject]@{ $Property = 'PC01' }
+            [pscustomobject]@{ $Property = 'PC02' }
+        )
+        $result = @($objects | & $script:Target.Path)
+        $result | Should -HaveCount 2
+        @($result.Computer) | Should -Be @('PC01', 'PC02')
+    }
+}
+
 Describe 'Import-ManufacturerCsv' {
     It 'adds CSV entries and overrides built-in entries' {
         # Import-Csv skips lines that start with '#', so a real '#Fields:ID' header line is

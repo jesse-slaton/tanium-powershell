@@ -5,13 +5,13 @@
     Outputs the hash of a file, with the path and algorithm supplied as package parameters.
 
 .DESCRIPTION
-    Decodes the FilePath value (percent escapes, and '+' as a space), and if that
+    Decodes the Path value (percent escapes, and '+' as a space), and if that
     path exists, outputs (Get-FileHash -Algorithm <HashType>).Hash, the hash as an
     uppercase hex string. Read-only.
 
     Tanium runs the package as TPowershell.exe (or the sysnative powershell.exe)
     -File .\TaniumFileHash-Package.ps1 and passes the parameters as external arguments,
-    so the script declares a top-level param block that accepts -FilePath and -HashType,
+    so the script declares a top-level param block that accepts -Path (alias FilePath) and -HashType,
     both Mandatory. HashType names a Get-FileHash algorithm: SHA1, SHA256, SHA384, SHA512
     or MD5 on both Windows PowerShell 5.1 and PowerShell 7, plus MACTripleDES and
     RIPEMD160 on Windows PowerShell 5.1 only. The check is case-insensitive.
@@ -33,8 +33,8 @@
     read through %WINDIR%\Sysnative so the file system redirector does not swap in the
     SysWOW64 copy. Forward slashes and a leading \\?\ prefix are accepted in that path.
 
-.PARAMETER FilePath
-    The file to hash, URL-encoded. The value is URL-decoded before use: '+' becomes a space
+.PARAMETER Path
+    The file to hash, URL-encoded. The older name FilePath is kept as an alias. The value is URL-decoded before use: '+' becomes a space
     and %XX escapes are decoded. An apostrophe works raw or as %27; a literal % must arrive
     as %25 and a literal + as %2B.
 
@@ -42,12 +42,12 @@
     The Get-FileHash algorithm, such as SHA256 or MD5.
 
 .EXAMPLE
-    TPowershell.exe -ExecutionPolicy Bypass -File .\TaniumFileHash-Package.ps1 -FilePath "C%3A%5CWindows%5CSystem32%5Cnotepad.exe" -HashType SHA256
+    TPowershell.exe -ExecutionPolicy Bypass -File .\TaniumFileHash-Package.ps1 -Path "C%3A%5CWindows%5CSystem32%5Cnotepad.exe" -HashType SHA256
 
-    Run by Tanium with FilePath and HashType set; outputs <HashValue>.
+    Run by Tanium with Path and HashType set; outputs <HashValue>.
 
 .EXAMPLE
-    cmd /c "%SystemRoot%\sysnative\WindowsPowerShell\v1.0\powershell.exe" -ExecutionPolicy Bypass -File .\TaniumFileHash-Package.ps1 -FilePath "C%3A%5CTemp%5Cfile.txt" -HashType MD5
+    cmd /c "%SystemRoot%\sysnative\WindowsPowerShell\v1.0\powershell.exe" -ExecutionPolicy Bypass -File .\TaniumFileHash-Package.ps1 -Path "C%3A%5CTemp%5Cfile.txt" -HashType MD5
 
     Run manually under the native 64-bit Windows PowerShell on a 32-bit host; outputs <HashValue>.
 
@@ -61,7 +61,7 @@
     because under -File a written error alone leaves the exit code at 0, which Tanium
     would report as success.
 
-    The FilePath parameter is URL-decoded before use: '+' becomes a space and %XX escapes
+    The Path parameter is URL-decoded before use: '+' becomes a space and %XX escapes
     are decoded, so a literal % must arrive as %25 and a literal + as %2B. An apostrophe
     works raw or as %27.
 
@@ -71,7 +71,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string]$FilePath,
+    [Alias('FilePath')]
+    [string]$Path,
 
     [Parameter(Mandatory)]
     [string]$HashType
@@ -184,5 +185,5 @@ function Get-TaniumFileHash {
     }
 }
 
-Get-TaniumFileHash -EncodedPath $FilePath -HashType $HashType -ErrorVariable HashError
+Get-TaniumFileHash -EncodedPath $Path -HashType $HashType -ErrorVariable HashError
 if ($HashError) { exit 1 }
