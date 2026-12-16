@@ -10,8 +10,8 @@
     root\WMI namespace, and reports each monitor's manufacturer, model, serial number,
     week and year of manufacture, connection type, diagonal size in inches, and maximum
     resolution. Three-letter EDID manufacturer codes are translated with a built-in
-    table; if the CSV named by -ManufacturerCsvPath exists, its entries are added to
-    (and override) the built-in table.
+    table; if a CSV is named with -ManufacturerCsvPath (or -VendorName) and exists, its
+    entries are added to (and override) the built-in table.
 
     Two output formats:
     - Object (default): one object per monitor. A Computer property is added when more
@@ -34,13 +34,13 @@
 
 .PARAMETER ManufacturerCsvPath
     Optional CSV of EDID manufacturer codes with '#Fields:ID' and 'Manufacturer'
-    columns. Used only when the file exists. Defaults to
-    C:\<VendorName>\Dictionaries\edid_manufacturers.csv, where VendorName defaults to
-    Tanium-Utilities. An endpoint that keeps the file under a different folder name uses it
-    only if you pass that name as -VendorName (or the full path as -ManufacturerCsvPath).
+    columns. Used only when the file exists. When neither this nor -VendorName is passed, no
+    CSV is read and only the built-in table is used. When only -VendorName is passed, the
+    path is C:\<VendorName>\Dictionaries\edid_manufacturers.csv.
 
 .PARAMETER VendorName
-    Folder name, under the root of the C drive, for the manufacturer dictionary. Defaults to Tanium-Utilities.
+    Optional folder name, under the root of the C drive, for the manufacturer dictionary. No
+    default; ignored when -ManufacturerCsvPath is passed.
 
 .EXAMPLE
     .\Get-AttachedMonitorInfo-Sensor.ps1
@@ -106,9 +106,9 @@ param (
     [ValidateSet('Object', 'Delimited')]
     [string]$OutputFormat = 'Object',
 
-    [string]$VendorName = 'Tanium-Utilities',
+    [string]$VendorName,
 
-    [string]$ManufacturerCsvPath = "C:\$VendorName\Dictionaries\edid_manufacturers.csv"
+    [string]$ManufacturerCsvPath
 )
 
 begin {
@@ -259,26 +259,26 @@ begin {
             #Creates a custom monitor object, with a Computer property when -IncludeComputer is set.
             If ($IncludeComputer) {
                 $Monitor_Obj = [PSCustomObject]@{
-                    Computer      = $Computer
-                    Manufacturer  = $Mon_Manufacturer_Friendly
-                    Model         = $Mon_Model
-                    SerialNumber  = $Mon_Serial_Number
-                    Week          = $Mon_WeekOfManufacture
-                    Year          = $Mon_YearOfManufacture
-                    Connection    = $Mon_Output_Type
-                    Size          = $Mon_Size
+                    Computer = $Computer
+                    Manufacturer = $Mon_Manufacturer_Friendly
+                    Model = $Mon_Model
+                    SerialNumber = $Mon_Serial_Number
+                    Week = $Mon_WeekOfManufacture
+                    Year = $Mon_YearOfManufacture
+                    Connection = $Mon_Output_Type
+                    Size = $Mon_Size
                     MaxResolution = $Mon_Max_Resolution
                 }
             }
             else {
                 $Monitor_Obj = [PSCustomObject]@{
-                    Manufacturer  = $Mon_Manufacturer_Friendly
-                    Model         = $Mon_Model
-                    SerialNumber  = $Mon_Serial_Number
-                    Week          = $Mon_WeekOfManufacture
-                    Year          = $Mon_YearOfManufacture
-                    Connection    = $Mon_Output_Type
-                    Size          = $Mon_Size
+                    Manufacturer = $Mon_Manufacturer_Friendly
+                    Model = $Mon_Model
+                    SerialNumber = $Mon_Serial_Number
+                    Week = $Mon_WeekOfManufacture
+                    Year = $Mon_YearOfManufacture
+                    Connection = $Mon_Output_Type
+                    Size = $Mon_Size
                     MaxResolution = $Mon_Max_Resolution
                 }
             }
@@ -374,7 +374,14 @@ begin {
     }
 
     #Entries from the optional CSV add to, and override, the built-in table.
-    $ManufacturerHash = Import-ManufacturerCsv -Path $ManufacturerCsvPath -ManufacturerHash $ManufacturerHash
+    #With neither dictionary parameter passed, only the built-in table is used.
+    if ($PSBoundParameters.ContainsKey('ManufacturerCsvPath')) {
+        $ManufacturerHash = Import-ManufacturerCsv -Path $ManufacturerCsvPath -ManufacturerHash $ManufacturerHash
+    }
+    elseif ($PSBoundParameters.ContainsKey('VendorName')) {
+        $vendorCsvPath = "C:\$VendorName\Dictionaries\edid_manufacturers.csv"
+        $ManufacturerHash = Import-ManufacturerCsv -Path $vendorCsvPath -ManufacturerHash $ManufacturerHash
+    }
 }
 
 process {

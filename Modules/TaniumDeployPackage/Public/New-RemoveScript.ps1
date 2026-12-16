@@ -58,6 +58,7 @@ function New-RemoveScript {
     $logBaseName = $ProductId -replace '[\\/:*?"<>|]', '_'
     $successCodesStr = ($SuccessCodes | ForEach-Object { $_.ToString() }) -join ', '
 
+    $supportLogBlock = Get-SupportLogFolderBlock
     $script = @"
 <#
 .SYNOPSIS
@@ -83,8 +84,8 @@ param()
 `$ErrorActionPreference = 'Stop'
 
 # Set up logging
-`$LogPath = Join-Path `$env:TEMP "Remove-$logBaseName.log"
-Start-Transcript -Path `$LogPath -Append
+$supportLogBlock
+`$LogPath = Start-LogTranscript -FileName "Remove-$logBaseName.log"
 
 try {
     Write-Host "Removing $ProductName $ProductVersion..."

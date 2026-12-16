@@ -34,9 +34,8 @@
     Create separate packages for dependencies in subdirectories.
 
 .PARAMETER OutputPath
-    Output directory for generated packages. Default is this script's own directory, which is
-    inside the ignored Admin/Software/WinGetPackage tree, so generated output is not committed
-    when the script is run from the repository root.
+    Output directory for generated packages. Default is the current directory, as the other
+    interactive generators do.
 
 .PARAMETER Source
     WinGet source (winget, msstore). Default is 'winget'.
@@ -97,7 +96,7 @@ param(
     [switch]$IncludeDependencies,
 
     [Parameter(HelpMessage = "Output directory for package")]
-    [string]$OutputPath = $PSScriptRoot,
+    [string]$OutputPath = $PWD,
 
     [Parameter(HelpMessage = "WinGet source")]
     [ValidateSet('winget', 'msstore')]
@@ -137,7 +136,8 @@ if (Test-Path $modulePath) {
         . $getInstallerVersionPath
         Write-Verbose "Loaded Get-InstallerVersion function"
     }
-} else {
+}
+else {
     Write-Error "TaniumDeployPackage module not found at: $modulePath"
     exit 1
 }
@@ -196,7 +196,8 @@ if (-not $PackageId -and $PackageName) {
         if ($selection -match '^\d+$' -and [int]$selection -ge 0 -and [int]$selection -lt $results.Count) {
             $PackageId = $results[[int]$selection].Id
             Write-Host "Selected: $($results[[int]$selection].Name) [$PackageId]" -ForegroundColor Green
-        } else {
+        }
+        else {
             Write-Error "Invalid selection"
             exit 2
         }
@@ -254,7 +255,8 @@ try {
             $detectedVersion = $matches[1].Trim()
             if (-not $Version) {
                 $packageInfo.Version = $detectedVersion
-            } else {
+            }
+            else {
                 $packageInfo.Version = $Version
             }
         }
@@ -309,7 +311,8 @@ try {
                     label = $availableScope
                     description = if ($availableScope -eq 'machine') {
                         "Install for all users (requires admin rights)"
-                    } else {
+                    }
+                    else {
                         "Install for current user only"
                     }
                 }
@@ -380,7 +383,8 @@ try {
         # For msstore, accept agreements automatically and skip license to avoid auth
         if ($Source -eq 'msstore') {
             $downloadArgs += @('--accept-package-agreements', '--accept-source-agreements', '--skip-license')
-        } else {
+        }
+        else {
             # For regular winget packages, accept agreements
             $downloadArgs += @('--accept-package-agreements', '--accept-source-agreements')
         }
@@ -403,10 +407,12 @@ try {
     # Determine installer type for defaults
     $installerTypeForDefaults = if ($InstallerType) {
         $InstallerType
-    } elseif ($Source -eq 'msstore' -or $PackageId -match '^\d[A-Z0-9]{11}') {
+    }
+    elseif ($Source -eq 'msstore' -or $PackageId -match '^\d[A-Z0-9]{11}') {
         # Microsoft Store packages: source is msstore OR packageId format is digit + 11 alphanumeric (e.g., 9MSMLRH6LZF3)
         'msstore'
-    } elseif ($packageInfo.InstallerType) {
+    }
+    elseif ($packageInfo.InstallerType) {
         # Normalize WinGet installer types to our defaults
         switch ($packageInfo.InstallerType) {
             'wix' { 'burn' }
@@ -414,7 +420,8 @@ try {
             { $_ -in @('msix', 'appx') } { 'msstore' }
             default { $packageInfo.InstallerType }
         }
-    } else {
+    }
+    else {
         'exe'  # fallback
     }
 
@@ -491,10 +498,12 @@ try {
                                 $sanitizedVersion = $newSanitizedVersion
                             }
                         }
-                    } else {
+                    }
+                    else {
                         Write-Warning "Could not extract version from MSIX bundle"
                     }
-                } else {
+                }
+                else {
                     # No bundles, use largest file as main package
                     $sortedBySize = $mainMsixFiles | Sort-Object Length -Descending
                     $msixMainPackage = $sortedBySize[0].Name
@@ -531,9 +540,11 @@ try {
                             if (-not $Architecture) {
                                 # No architecture specified, prefer Universal or X64
                                 $archMatch = $depArch -in @('Universal', 'X64')
-                            } elseif ($Architecture -contains $depArch) {
+                            }
+                            elseif ($Architecture -contains $depArch) {
                                 $archMatch = $true
-                            } elseif ($depArch -eq 'Universal') {
+                            }
+                            elseif ($depArch -eq 'Universal') {
                                 # Universal packages work for any architecture
                                 $archMatch = $true
                             }
@@ -546,7 +557,8 @@ try {
                                         File = $depFile
                                         Version = [Version]$depVersion
                                     }
-                                } else {
+                                }
+                                else {
                                     # Keep the newest version
                                     if ([Version]$depVersion -gt $depsByBaseName[$key].Version) {
                                         $depsByBaseName[$key] = @{
@@ -575,10 +587,12 @@ try {
             if ($msixMainPackage) {
                 $installerFile = $msixMainPackage
                 Write-Verbose "Set installerFile to main MSIX package: $installerFile"
-            } else {
+            }
+            else {
                 Write-Warning "MSIX package detected but no main package file found"
             }
-        } else {
+        }
+        else {
             # Non-MSIX package: Look for common installer extensions
             $installerExtensions = @('*.msi', '*.exe')
             foreach ($ext in $installerExtensions) {
@@ -615,7 +629,8 @@ try {
             Write-Verbose "Separate dependencies mode (-IncludeDependencies): Main package will NOT install dependencies"
             $allInOne = $false
             $dependenciesToInclude = @()  # Empty array - don't include dependencies in script
-        } else {
+        }
+        else {
             # All-in-one mode (default) - explicitly set AllInOne to true
             Write-Verbose "All-in-one mode (default): Main package will install all dependencies"
             $allInOne = $true
@@ -646,7 +661,8 @@ try {
         $removeScriptPath = Join-Path $packageDir $removeScriptName
         $removeScript | Out-File -FilePath $removeScriptPath -Encoding UTF8
         Write-Verbose "MSIX uninstall script created: $removeScriptPath"
-    } else {
+    }
+    else {
         # Use generic script generation for traditional installers
         Write-Verbose "Using generic installer script generation"
 
@@ -694,9 +710,11 @@ try {
     # Determine architecture for metadata
     $metadataArchitecture = if ($Architecture -and $Architecture.Count -eq 1) {
         $Architecture[0]
-    } elseif ($installerFile -match '(x64|x86|arm64|arm)') {
+    }
+    elseif ($installerFile -match '(x64|x86|arm64|arm)') {
         $matches[1]
-    } else {
+    }
+    else {
         'x64'  # default
     }
 
@@ -721,7 +739,8 @@ try {
                 }
             }
         }
-    } else {
+    }
+    else {
         # Use SHA256 from manifest if available
         $installerSha256 = $packageInfo.InstallerSha256
     }
@@ -732,13 +751,15 @@ try {
         $fileSizeMB = (Get-Item $installerFilePath).Length / 1MB
         $multiplier = if ($defaults.requirements.diskSpaceMultiplier) {
             $defaults.requirements.diskSpaceMultiplier
-        } else { 3 }
+        }
+        else { 3 }
         $diskSpaceMB = [math]::Max($fileSizeMB * $multiplier, 100)
     }
 
     $memoryMB = if ($defaults.requirements.memoryMB) {
         $defaults.requirements.memoryMB
-    } else { 512 }
+    }
+    else { 512 }
 
     # Determine detection method based on installer type
     if ($isMsixPackage) {
@@ -747,7 +768,8 @@ try {
         # Since we may not have PackageFamilyName, use wildcard with PackageId
         $installVerification = "AppX Package `"*$PackageId*`" >= `"$($packageInfo.Version)`""
         $updateDetection = "AppX Package `"*$PackageId*`" >= `"$($packageInfo.Version)`""
-    } else {
+    }
+    else {
         # For traditional installers, use registry detection
         $installVerification = "Registry Value `"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$PackageId\DisplayVersion`" >= `"$($packageInfo.Version)`""
         $updateDetection = "Registry Value `"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$PackageId\DisplayVersion`" >= `"$($packageInfo.Version)`""
@@ -811,7 +833,8 @@ try {
             $depProductName = $depParts[0]
             $depVersion = if ($depParts.Count -gt 1 -and $depParts[1] -match '^\d+\.\d+') {
                 $depParts[1]
-            } else {
+            }
+            else {
                 $packageInfo.Version  # Fallback to main package version
             }
 
@@ -876,7 +899,8 @@ try {
                 $depFileSizeMB = (Get-Item $depFilePath).Length / 1MB
                 $multiplier = if ($defaults.requirements.diskSpaceMultiplier) {
                     $defaults.requirements.diskSpaceMultiplier
-                } else { 2 }
+                }
+                else { 2 }
                 $depDiskSpaceMB = [math]::Max($depFileSizeMB * $multiplier, 50)
             }
 
