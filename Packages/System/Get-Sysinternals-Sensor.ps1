@@ -36,9 +36,12 @@
     non-zero, and the processes confirmed gone are still restarted by the recovery scope
     before the exit. Invoke-WebRequest and Stop-Process write verbose messages.
 
-    Both parameters are optional. The function's -NewPath and -OldPath parameters are only
-    reachable by editing the call at the end of the script; -BaseDir is the function's old name
-    for -InstallPath and still works.
+    Both parameters are optional. The script supports -WhatIf and -Confirm, which reach every
+    download, process stop, extraction and restart through Update-Sysinternals. The function's
+    -NewPath and -OldPath parameters are only reachable by editing the call at the end of the
+    script; -BaseDir is the function's old name for -InstallPath and still works. A relative
+    InstallPath, or one on a PowerShell drive, is resolved to the file system path first, so the
+    restart check compares it with the absolute paths of the running programs.
 
 .PARAMETER InstallPath
     The folder the suite is extracted into, and the only root a stopped program is restarted
@@ -72,6 +75,7 @@
     executables qualify.
 #>
 
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$InstallPath = 'C:\Bin',
     [string]$StagingPath
@@ -166,6 +170,13 @@ function Update-Sysinternals {
     $RunDirectory = $null
     $RunDirectoryCreated = $false
     try {
+
+        # Running programs report absolute executable paths, so a relative install path, or one
+        # on a PowerShell drive, would never match the restart prefix below. Resolve it once
+        # against the PowerShell location; a drive or UNC path is already absolute.
+        if ($InstallPath -notmatch '^(?:[A-Za-z]:[\\/]|\\\\)') {
+            $InstallPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($InstallPath)
+        }
 
         # The zip goes to a new per-run folder under the staging folder unless the caller named a
         # zip file. The staging folder may be shared, so the per-run folder has an unpredictable

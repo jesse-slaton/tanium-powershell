@@ -208,6 +208,16 @@ Describe 'Update-Sysinternals' {
             Should -Invoke Set-StagingDirectoryAcl -Times 0 -Exactly
             Should -Invoke Expand-Archive -Times 0 -Exactly
         }
+
+        It 'passes -WhatIf from the script to the function: nothing downloaded, extracted or created' {
+            $stage = Join-Path $TestDrive 'entry-whatif-stage'
+            $install = Join-Path $TestDrive 'entry-whatif-install'
+            $call = '& ' + (ConvertTo-QuotedLiteral $script:Target.Path) + ' -InstallPath ' + (ConvertTo-QuotedLiteral $install) + ' -StagingPath ' + (ConvertTo-QuotedLiteral $stage) + ' -WhatIf'
+            $result = Invoke-UpdateInChild -Call $call
+            $result.ExitCode | Should -Be 0 -Because $result.Output
+            $result.Calls | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $stage | Should -BeFalse
+        }
     }
 
     Context 'restarting stopped tools' {
@@ -222,6 +232,20 @@ Describe 'Update-Sysinternals' {
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'C:\Tools\ZoomIt.exe' }
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'c:\tools\sub\procexp.exe' }
             Should -Invoke Start-Process -Times 2 -Exactly
+        }
+
+        It 'resolves a relative install path before matching running programs' {
+            $root = Join-Path $TestDrive 'rel-install'
+            $script:Running = @([pscustomobject]@{ Name = 'ZoomIt'; Id = 1; Path = $root + '\ZoomIt.exe' })
+            Push-Location -LiteralPath $TestDrive
+            try {
+                Update-Sysinternals -InstallPath 'rel-install' -StagingPath $TestDrive
+            }
+            finally {
+                Pop-Location
+            }
+            Should -Invoke Expand-Archive -Times 1 -Exactly -ParameterFilter { $DestinationPath -eq $root }
+            Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq ($root + '\ZoomIt.exe') }
         }
 
         It 'treats brackets in the install path literally' {
