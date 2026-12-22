@@ -56,14 +56,5 @@ Dependencies/
 Admin/Software/WinGetPackage/*
 !Admin/Software/WinGetPackage/Get-WinGetPackage.ps1
 
-# Gortex code-intelligence output (machine-local; `gortex init` regenerates it)
-.claude/skills/generated/
-.agents/skills/gortex-*/
-.github/skills/gortex-*/
-.opencode/skills/gortex-*/
-/opencode.json
-/.vscode/mcp.json
-/AGENTS.md
-
 # Pinned lint tools installed by CI (Tools/Lint/package-lock.json)
 node_modules/
