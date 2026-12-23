@@ -166,9 +166,10 @@ and the top-level `exit` rule are checked by review.
 ### R-07 Header and comment-based help
 
 Rule: every script starts with a comment-based help block, which is the script's
-header. There is no separate `# Author` / `# Created` / `# Modified` comment block;
-those lines now live in the `.NOTES` section of the help block, because a separate
-header duplicated and conflicted with comment-based help.
+header. There is no separate `# Author` / `# Created` / `# Modified` comment block,
+because a separate header duplicated and conflicted with comment-based help.
+Provenance is recorded by git history rather than hand-maintained date lines, and
+imported scripts credit their upstream source in `.NOTES`.
 
 ```powershell
 <#
@@ -185,10 +186,6 @@ header duplicated and conflicted with comment-based help.
     .\Script-Name.ps1 -Name Value
 
 .NOTES
-    Author: Jesse Slaton
-    Created: YYYY-MM-DD
-    Modified: YYYY-MM-DD
-
     Prerequisites:
     - List requirements
 #>
@@ -197,11 +194,11 @@ header duplicated and conflicted with comment-based help.
 How much help a script carries depends on its category:
 
 - **Sensors, platform packages, and deploy packages** (endpoint scripts) carry a
-  short header: `.SYNOPSIS` and `.NOTES` are required; `.NOTES` holds the author and
-  dates, the prerequisites, the Tanium specifications, and for a sensor its error
-  row (R-21). `.DESCRIPTION`, `.PARAMETER`, and `.EXAMPLE` are optional; add one only
-  when the synopsis cannot carry what an operator needs. Keep inline comments to the
-  ones that explain why (for example the comment R-06 requires); do not narrate the
+  short header: `.SYNOPSIS` and `.NOTES` are required; `.NOTES` holds the
+  prerequisites, the Tanium specifications, and for a sensor its error row (R-21).
+  `.DESCRIPTION`, `.PARAMETER`, and `.EXAMPLE` are optional; add one only when the
+  synopsis cannot carry what an operator needs. Keep inline comments to the ones
+  that explain why (for example the comment R-06 requires); do not narrate the
   code.
 - **Admin and API scripts** carry full help that `Get-Help` shows, with at least two
   examples (rule R-29).
@@ -212,8 +209,7 @@ travels to every endpoint on every run, and a sensor script has a size budget
 (R-34). The full help lives in the admin scripts, which people do run at a shell.
 
 Checked by #45 (help block presence) and #48 (by category: endpoint scripts need
-`.SYNOPSIS` and `.NOTES`; admin and API scripts need Complete). The `.NOTES` author
-and date content is checked by review.
+`.SYNOPSIS` and `.NOTES`; admin and API scripts need Complete).
 
 ### R-08 Strict mode
 

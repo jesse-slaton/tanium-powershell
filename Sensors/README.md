@@ -16,8 +16,9 @@ Sensors are read-only scripts that collect information from endpoints and return
 
 ## Documentation Standards
 
-Every script uses comment-based help as its header, with the Author, Created and
-Modified lines in `.NOTES` (STANDARDS.md R-07). The sensor rules are STANDARDS.md
+Every script uses comment-based help as its header; `.NOTES` holds prerequisites
+and Tanium specifications, and git history records author and dates (STANDARDS.md
+R-07). The sensor rules are STANDARDS.md
 R-17 to R-21. See [STANDARDS.md](../STANDARDS.md).
 
 ## Current Sensors
