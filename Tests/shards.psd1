@@ -8,6 +8,12 @@
 #   policies   112.49 s (5.1),  85.98 s (7)  CharacterPolicy + IdentifierPolicy
 #   rest        77.83 s (5.1),  47.20 s (7)  everything else
 @{
+    # Test files for code that needs PowerShell 7. The Windows PowerShell 5.1 leg leaves them out.
+    # Each must also be in a shard below and start with #Requires -Version 7.x, which
+    # Tests/Shards.Tests.ps1 checks, so a 5.1 test cannot be dropped from that leg by listing it here.
+    PowerShell7Only = @(
+        './Tests/Unit/AgentContract.Tests.ps1'
+    )
     Shards = @(
         @{
             Name = 'git-hooks'
@@ -36,6 +42,7 @@
                 './Tests/TaniumDeployPackage-ParameterNames.Tests.ps1'
                 './Tests/TestHelpers.Tests.ps1'
                 './Tests/Unit/Add-TaniumClientDeploySelfService-Package.Tests.ps1'
+                './Tests/Unit/AgentContract.Tests.ps1'
                 './Tests/Unit/BulkSNTix-Package.Tests.ps1'
                 './Tests/Unit/Copy-DBVisLicFile-Package.Tests.ps1'
                 './Tests/Unit/Create-ScriptInventory-Package.Tests.ps1'

@@ -72,7 +72,8 @@ jobs:
           if ($shard.Count -ne 1) {
               throw "Expected one shard named '$env:PESTER_SHARD' in Tests/shards.psd1, found $($shard.Count)."
           }
-          $paths = @($shard[0].Paths)
+          # Files in PowerShell7Only need PowerShell 7. Tests/Shards.Tests.ps1 checks that list.
+          $paths = @($shard[0].Paths | Where-Object { $_ -notin $shardData.PowerShell7Only })
           $missing = @($paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
           if ($missing.Count -gt 0) {
               throw "Tests/shards.psd1 lists test files that do not exist: $($missing -join ', ')"

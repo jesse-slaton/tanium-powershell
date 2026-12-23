@@ -111,7 +111,8 @@ $script:ReservedDomain = @('example.com', 'example.org', 'example.net', 'invalid
 $script:PublicVendorHost = @(
     'github.com', 'githubusercontent.com', 'microsoft.com', 'msdn.com', 'technet.com',
     'windowsupdate.com', 'aka.ms', 'powershellgallery.com', 'sysinternals.com', 'tanium.com',
-    'adobe.com', 'unicode.org', 'ip-api.com', 'ipify.org', 'wmflabs.org', 'clients.config.office.net'
+    'adobe.com', 'unicode.org', 'ip-api.com', 'ipify.org', 'wmflabs.org', 'clients.config.office.net',
+    'jesse-slaton.github.io'
 )
 
 # Documentation ranges (RFC 5737) are always valid allowlist entries; these two resolvers are the
