@@ -158,19 +158,23 @@ function New-AgentReplayWorkspace {
 function Get-AgentReplayTree {
     <#
     .SYNOPSIS
-        Returns the case folder and the copy of the scripts as one text: each file and folder with
-        its attributes and link target, and for a file also the size and the time of the last write.
-        A file in the case folder has its hash too. Links are not followed.
+        Returns two texts: the allowed root, and everything outside it that a run could reach.
+    .DESCRIPTION
+        Outside is the rest of the case folder and the copy of the scripts. Each line has the path,
+        the attributes and the link target, and for a file also the time of the last write and the
+        hash. Links are not followed.
     #>
     param([Parameter(Mandatory)][psobject]$Workspace)
 
-    @(foreach ($path in $Workspace.Path, $Workspace.Copy) {
-            foreach ($item in @(Get-Item -LiteralPath $path -Force) + @(Get-ChildItem -LiteralPath $path -Recurse -Force | Sort-Object -Property FullName)) {
-                $detail = if ($item.PSIsContainer) { '' } else { "$($item.Length) $($item.LastWriteTimeUtc.Ticks)" }
-                if ($detail -and $path -eq $Workspace.Path) { $detail += (Get-FileHash -LiteralPath $item.FullName).Hash }
-                "$($item.FullName) $($item.Attributes) $($item.LinkTarget) $detail"
-            }
-        }) -join "`n"
+    $text = @{ $true = [System.Text.StringBuilder]::new(); $false = [System.Text.StringBuilder]::new() }
+    foreach ($path in $Workspace.Path, $Workspace.Copy) {
+        foreach ($item in @(Get-Item -LiteralPath $path -Force) + @(Get-ChildItem -LiteralPath $path -Recurse -Force | Sort-Object -Property FullName)) {
+            $detail = if ($item.PSIsContainer -or $item.LinkTarget) { '' } else { "$($item.LastWriteTimeUtc.Ticks) $([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.IO.File]::ReadAllBytes($item.FullName))))" }
+            $isInRoot = "$($item.FullName)$([System.IO.Path]::DirectorySeparatorChar)".StartsWith("$($Workspace.Root)$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::Ordinal)
+            $null = $text[$isInRoot].AppendLine("$($item.FullName) $($item.Attributes) $($item.LinkTarget) $detail")
+        }
+    }
+    [pscustomobject]@{ Root = "$($text[$true])"; Outside = "$($text[$false])" }
 }
 
 function Start-AgentReplayProcess {
@@ -253,14 +257,19 @@ function Invoke-AgentReplayRun {
         if (-not [System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)) {
             throw "$File ended, but a program it started still held its output."
         }
+        # Before the snapshot, so that nothing the script started can write after it.
+        & $stop
+        $stop = $null
+        $after = Get-AgentReplayTree -Workspace $Workspace
         [pscustomobject]@{
             Code    = $process.ExitCode
             Out     = $stdout.GetAwaiter().GetResult()
             Err     = $stderr.GetAwaiter().GetResult()
-            Changed = (Get-AgentReplayTree -Workspace $Workspace) -cne $before
+            Changed = $after.Root -cne $before.Root
+            Outside = $after.Outside -cne $before.Outside
         }
     } finally {
-        & $stop
+        if ($stop) { & $stop }
         $process.Dispose()
     }
 }
@@ -289,6 +298,7 @@ function Get-AgentReplayRunProblem {
 
     if ($Run.Code -ne $Code) { "${Label}: exit code $($Run.Code), not $Code. stderr: $($Run.Err.Trim())" }
     if ($Run.Changed -and -not $MayChange) { "${Label}: files changed" }
+    if ($Run.Outside) { "${Label}: files outside the root changed" }
     if ($Kind -eq 'ok') {
         if ($null -eq (ConvertFrom-AgentReplayJson -Text $Run.Out)) { "${Label}: stdout is not one JSON object" }
         if ($Run.Err) { "${Label}: stderr is not empty" }

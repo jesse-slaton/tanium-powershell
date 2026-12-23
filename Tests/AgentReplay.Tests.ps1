@@ -135,6 +135,13 @@ Describe 'Agent replay finds a careless script' {
         @($problem -like $Expected).Count | Should -BeGreaterThan 0 -Because "it reported: $($problem -join ' | ')"
     }
 
+    It 'reports a first apply that also writes outside the root' {
+        $case = $script:Careless.Clone()
+        $case.Argument = $case.Argument + @{ Text = 'leak' }
+        Get-AgentReplayProblem -Copy $script:Copy -Case $case -Name 'second apply reports no change' -Path (New-ReplayPath) |
+            Should -Contain 'first apply: files outside the root changed'
+    }
+
     It 'has an expected problem for every case' {
         @((Get-Item -LiteralPath $PSCommandPath | Select-String -Pattern "@\{ Name = '([^']+)';.* Expected = " -AllMatches).Matches | ForEach-Object { $_.Groups[1].Value }) |
             Where-Object { $_ -in (Get-AgentReplayName) } | Should -HaveCount @(Get-AgentReplayName).Count
@@ -164,12 +171,15 @@ Describe 'Agent replay finds a careless script' {
 
         It 'sees <Name>' -ForEach @(
             @{ Name = 'a file that is only touched'; Text = '(Get-Item -LiteralPath data/a.txt).LastWriteTimeUtc = [datetime]::UnixEpoch' }
-            @{ Name = 'a file written next to the script'; Text = 'Set-Content -LiteralPath "$PSScriptRoot/log.txt" -Value x' }
-            @{ Name = 'a changed attribute of the case folder'; Text = '$f = Get-Item -LiteralPath .. -Force; $f.Attributes = $f.Attributes -bor [System.IO.FileAttributes]::ReadOnly' }
+            @{ Name = 'a file written next to the script'; Outside = $true; Text = 'Set-Content -LiteralPath "$PSScriptRoot/log.txt" -Value x' }
+            @{ Name = 'a file of the copy with the same size and time'; Outside = $true; Text = '$f = Get-Item -LiteralPath $PSCommandPath; $t = $f.LastWriteTimeUtc; [System.IO.File]::WriteAllText($f.FullName, [System.IO.File]::ReadAllText($f.FullName).ToUpperInvariant()); $f.LastWriteTimeUtc = $t' }
+            @{ Name = 'a changed attribute of the case folder'; Outside = $true; Text = '$f = Get-Item -LiteralPath .. -Force; $f.Attributes = $f.Attributes -bor [System.IO.FileAttributes]::ReadOnly' }
             @{ Name = 'a link with another target'; Text = '$t = (Get-Item -LiteralPath data).FullName; $k = $IsWindows ? "Junction" : "SymbolicLink"; [System.IO.Directory]::Delete("$PWD/link"); $null = New-Item -Path link -ItemType $k -Target $t' }
         ) {
-            (Invoke-Probe -Text '$null = 1').Changed | Should -BeFalse
-            (Invoke-Probe -Text $Text).Changed | Should -BeTrue
+            $quiet = Invoke-Probe -Text '$null = 1'
+            $quiet.Changed, $quiet.Outside | Should -Be @($false, $false)
+            $run = Invoke-Probe -Text $Text
+            $run.Changed, $run.Outside | Should -Be @((-not $_['Outside']), [bool]$_['Outside'])
             # A read-only folder would stop the cleanup of the test folder.
             $folder = Get-Item -LiteralPath (Split-Path -Path (InModuleScope -ModuleName AgentReplay { $script:ProbeRoot })) -Force
             $folder.Attributes = $folder.Attributes -band -bnot [System.IO.FileAttributes]::ReadOnly
@@ -203,9 +213,9 @@ Describe 'Get-AgentReplayRunProblem' {
     }
 
     It 'accepts <Name>' -ForEach @(
-        @{ Name = 'a success'; Run = @{ Code = 0; Out = '{"a":1}'; Err = ''; Changed = $false }; Code = 0; Kind = 'ok' }
-        @{ Name = 'a failure'; Run = @{ Code = 64; Out = ''; Err = 'ENVELOPE'; Changed = $false }; Code = 64; Kind = 'usage' }
-        @{ Name = 'a refusal by PowerShell'; Run = @{ Code = 1; Out = ''; Err = 'A parameter cannot be found.'; Changed = $false }; Code = 1; Kind = 'none' }
+        @{ Name = 'a success'; Run = @{ Code = 0; Out = '{"a":1}'; Err = ''; Changed = $false; Outside = $false }; Code = 0; Kind = 'ok' }
+        @{ Name = 'a failure'; Run = @{ Code = 64; Out = ''; Err = 'ENVELOPE'; Changed = $false; Outside = $false }; Code = 64; Kind = 'usage' }
+        @{ Name = 'a refusal by PowerShell'; Run = @{ Code = 1; Out = ''; Err = 'A parameter cannot be found.'; Changed = $false; Outside = $false }; Code = 1; Kind = 'none' }
     ) {
         $Run.Err = $Run.Err.Replace('ENVELOPE', $Envelope)
         Get-AgentReplayRunProblem -Label 'x' -Run ([pscustomobject]$Run) -Code $Code -Kind $Kind | Should -BeNullOrEmpty
@@ -214,6 +224,7 @@ Describe 'Get-AgentReplayRunProblem' {
     It 'reports <Name>' -ForEach @(
         @{ Name = 'another exit code'; Change = @{ Code = 70 }; Kind = 'usage'; Expected = '*exit code 70, not 64*' }
         @{ Name = 'changed files'; Change = @{ Changed = $true }; Kind = 'usage'; Expected = '*files changed' }
+        @{ Name = 'files changed outside the root'; Change = @{ Outside = $true }; Kind = 'usage'; Expected = '*files outside the root changed' }
         @{ Name = 'output next to a failure'; Change = @{ Out = 'x' }; Kind = 'usage'; Expected = '*stdout is not empty' }
         @{ Name = 'another kind'; Change = @{}; Kind = 'refused'; Expected = "*kind 'usage', not 'refused'" }
         @{ Name = 'two lines on stderr'; Change = @{ Err = "careful`nENVELOPE" }; Kind = 'usage'; Expected = '*stderr is not one JSON object' }
@@ -221,7 +232,7 @@ Describe 'Get-AgentReplayRunProblem' {
         @{ Name = 'text before the JSON result'; Change = @{ Out = "x`n{}"; Err = '' }; Kind = 'ok'; Expected = '*stdout is not one JSON object' }
         @{ Name = 'text on stderr next to a result'; Change = @{ Out = '{"a":1}'; Err = 'x' }; Kind = 'ok'; Expected = '*stderr is not empty' }
     ) {
-        $run = @{ Code = 64; Out = ''; Err = 'ENVELOPE'; Changed = $false }
+        $run = @{ Code = 64; Out = ''; Err = 'ENVELOPE'; Changed = $false; Outside = $false }
         foreach ($key in $Change.Keys) { $run[$key] = $Change[$key] }
         $run.Err = $run.Err.Replace('ENVELOPE', $Envelope)
         $problem = @(Get-AgentReplayRunProblem -Label 'x' -Run ([pscustomobject]$run) -Code 64 -Kind $Kind)
