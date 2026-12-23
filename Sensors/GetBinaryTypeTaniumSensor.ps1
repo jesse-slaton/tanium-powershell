@@ -7,8 +7,9 @@
 .DESCRIPTION
     Takes a comma-separated list of file paths from the Tanium sensor parameter
     ||strFiles|| (URL-decoded with [System.Uri]::UnescapeDataString). For each path
-    that exists, the internal Get-PEInfo function opens the file read-only, reads the
-    DOS header and the optional header magic number, and the script writes one line:
+    that exists on a fixed local disk, the internal Get-PEInfo function opens the file
+    read-only, reads the DOS header and the optional header magic number, and the script
+    writes one line:
 
         <Path>|32-bit
         <Path>|64-bit
@@ -17,8 +18,23 @@
     ROM images and unknown magic numbers produce a "ROM File, not supported!" or
     "Unknown PE file type" message instead. A path that does not exist is reported as
     "<Path>|File not found!". A path that exists but cannot be opened (access denied or
-    locked by another process) is reported as "<Path>|Unreadable: <reason>". When the
-    script runs in a 32-bit process on 64-bit Windows, a path under
+    locked by another process) is reported as "<Path>|Unreadable: <reason>".
+
+    Only local files are read (STANDARDS.md R-36). These rows mean the file was not
+    read:
+
+        <Path>|Skipped: not on a fixed local disk
+        <Path>|Skipped: the path goes through a link
+
+    The first is reported for any path that does not start with a drive letter, a colon
+    and a backslash (UNC, \\?\ and \\.\ paths, relative paths, C:name, other
+    PowerShell drives, provider-qualified paths), and for a drive that is not of type
+    Fixed (network, removable, CD-ROM, RAM disk, unknown, or a failed check). The second
+    is reported when the file or a folder above it has the reparse point attribute. The
+    target is not resolved, so a link to another local folder is skipped too, as is any
+    other reparse point (mounted folder, cloud placeholder file).
+
+    When the script runs in a 32-bit process on 64-bit Windows, a path under
     $env:windir\System32\ is redirected to the Sysnative alias so the 64-bit file is
     read. Read-only.
 
@@ -497,22 +513,130 @@ function Get-PEInfo {
     }
 }
 
-[string]$teststring = [System.Uri]::UnescapeDataString('||strFiles||')
-$filenames = $teststring -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
-foreach ($filename in $filenames) {
+function Get-LocalDriveType {
+    <#
+    .SYNOPSIS
+        Returns the DriveType of a drive letter without reading the drive's contents.
+
+    .DESCRIPTION
+        Wraps System.IO.DriveInfo.DriveType so tests can mock it. A mapped network drive
+        is reported as Network without a network round trip. An invalid letter throws.
+
+    .PARAMETER Letter
+        The drive letter, such as C.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Letter
+    )
+
+    (New-Object System.IO.DriveInfo $Letter).DriveType
+}
+
+function Get-LocalPathAttribute {
+    <#
+    .SYNOPSIS
+        Returns the file system attributes of one file or folder.
+
+    .DESCRIPTION
+        Wraps System.IO.File.GetAttributes, which reports a link's own attributes and does
+        not open its target, so tests can mock it. A missing path throws.
+
+    .PARAMETER Path
+        A drive-letter path.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    [System.IO.File]::GetAttributes($Path)
+}
+
+function Get-BinaryTypeRow {
+    <#
+    .SYNOPSIS
+        Returns the output row for one path from the sensor parameter.
+
+    .DESCRIPTION
+        Checks that the path is on a fixed local disk and goes through no link before
+        Test-Path or Get-PEInfo touches it.
+
+    .PARAMETER Filename
+        The path as given in the parameter. It is the row's label.
+
+    .PARAMETER Is64BitProcess
+        Whether this process is 64-bit. A parameter so tests can set it.
+
+    .PARAMETER Is64BitOperatingSystem
+        Whether Windows is 64-bit. A parameter so tests can set it.
+
+    .PARAMETER WindowsDirectory
+        The Windows folder. A parameter so tests can set it.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Filename,
+
+        [bool]$Is64BitProcess = [Environment]::Is64BitProcess,
+
+        [bool]$Is64BitOperatingSystem = [Environment]::Is64BitOperatingSystem,
+
+        [string]$WindowsDirectory = $env:windir
+    )
+
     # Normalize forward slashes so C:/Windows/System32/... is handled like the
     # backslash form; the original label is preserved in the output.
     $path = $filename.Replace('/', '\')
-    if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
-        # A 32-bit process on 64-bit Windows reads $env:windir\System32 through the
+    if (-not $Is64BitProcess -and $Is64BitOperatingSystem) {
+        # A 32-bit process on 64-bit Windows reads the Windows System32 folder through the
         # SysWOW64 redirection; Sysnative reaches the 64-bit file. Rewrite only the
-        # actual $env:windir\System32 prefix, never a \System32\ segment elsewhere (a
+        # actual Windows System32 prefix, never a \System32\ segment elsewhere (a
         # UNC path or a folder named System32 under another root must not be touched).
-        $system32 = "$env:windir\System32\"
+        $system32 = "$WindowsDirectory\System32\"
         if ($path.StartsWith($system32, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $path = "$env:windir\Sysnative\" + $path.Substring($system32.Length)
+            $path = "$WindowsDirectory\Sysnative\" + $path.Substring($system32.Length)
         }
     }
+
+    # R-36: decide from the text alone first, so a UNC or device path is never touched.
+    $fixed = $false
+    if ($path -cmatch '^[A-Za-z]:\\') {
+        try {
+            $fixed = (Get-LocalDriveType -Letter $path.Substring(0, 1)) -eq [System.IO.DriveType]::Fixed
+        }
+        catch {
+            # A drive that cannot be classified is treated as not fixed.
+            $fixed = $false
+        }
+    }
+    if (-not $fixed) {
+        return "$filename|Skipped: not on a fixed local disk"
+    }
+
+    # A link on a fixed disk can point to a remote share. Check from the top down, so
+    # nothing below the first link is touched. GetFullPath is avoided on purpose: .NET
+    # Framework can touch the disk there.
+    $prefix = $path.Substring(0, 2)
+    foreach ($part in $path.Substring(3).Split([char[]]'\', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+        $prefix = "$prefix\$part"
+        try {
+            $attributes = Get-LocalPathAttribute -Path $prefix
+        }
+        catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+            # Return here: Windows collapses '..' textually, so Test-Path on the whole
+            # path could reach a part that was never checked.
+            return "$filename|File not found!"
+        }
+        catch {
+            $reason = $_.Exception.GetBaseException().Message -replace '[\r\n]+', ' '
+            return "$filename|Unreadable: $reason"
+        }
+        if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            return "$filename|Skipped: the path goes through a link"
+        }
+    }
+
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $Arch = Get-PEInfo -Path $path
         Write-Output "$filename|$Arch"
@@ -520,4 +644,10 @@ foreach ($filename in $filenames) {
     else {
         Write-Output "$filename|File not found!"
     }
+}
+
+[string]$teststring = [System.Uri]::UnescapeDataString('||strFiles||')
+$filenames = $teststring -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+foreach ($filename in $filenames) {
+    Get-BinaryTypeRow -Filename $filename
 }
