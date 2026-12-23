@@ -60,7 +60,7 @@ Describe 'Invoke-CbsLogParse' {
     BeforeEach {
         $script:Log = Join-Path $TestDrive 'CBS.log'
         Set-Content -LiteralPath $script:Log -Value @(
-            '2024-05-01 10:00:00, Info                  CSI    00000001 [SR] Repairing corrupted file x'
+            '2024-05-01 10:00:00, Info                  CSI    00000001 [SR] Verifying 100 components'
             '2024-05-01 10:00:01, Info                  CSI    00000002 nothing to see here'
         )
         $script:Out = Join-Path $TestDrive "out[1]-$([guid]::NewGuid().ToString('N'))"
@@ -93,6 +93,41 @@ Invoke-CbsLogParse -OutputPath $Out -CbsLogPath $Log -Confirm
         $rows.Count | Should -Be 1
         $rows[0].PSObject.Properties.Name | Should -Be @('DateTime', 'LogLevel', 'Source', 'ResultString')
         $rows[0].ResultString | Should -Be 'No SFC Repairs or Corruption Found'
+    }
+
+    It 'writes one row per repair line, in log order, with the parsed columns' {
+        Set-Content -LiteralPath $script:Log -Value @(
+            '2024-05-01 10:00:00, Info                  CSI    00000001 [SR] Verifying 100 components'
+            '2024-05-01 10:00:01, Info                  CSI    00000002 [SR] Repairing 1 components'
+            '2024-05-01 10:00:02, Info                  CSI    00000003 [SR] Repairing 10 components'
+            '2024-05-01 10:00:03, Info                  CSI    00000004 [SR] Cannot repair member file [l:10]"x.dll"'
+            '2024-05-01 10:00:04, Error                 CBS    00000005 [SR] Repairing corrupted file x'
+            '2024-05-01 10:00:05, Info                  CSI    00000006 [SR] Repaired file x'
+            '2024-05-01 10:00:06, Info                  CSI    00000007 [SR] Repairing 0 components'
+            '2024-05-01 10:00:07, Info                  CSI    00000008 [SR] Verify complete'
+            '2024-05-01 10:00:08, Info                  CSI    00000009 manifest is corrupted'
+        )
+        Invoke-CbsLogParse -OutputPath $script:Out -CbsLogPath $script:Log
+        $rows = @(Import-Csv -LiteralPath (Join-Path $script:Out 'parsedcbs.csv'))
+        # The expected text is built the way the script builds it: local offset, current culture.
+        $expectedDates = 1..5 | ForEach-Object { ([datetime]::new(2024, 5, 1, 10, 0, $_)).ToString('ddd, dd MMM yyyy HH:mm:ss zzz') }
+        $rows.DateTime | Should -Be $expectedDates
+        $rows.LogLevel | Should -Be @('Info', 'Info', 'Info', 'Error', 'Info')
+        $rows.Source | Should -Be @('CSI', 'CSI', 'CSI', 'CBS', 'CSI')
+        $rows.ResultString | Should -Be @(
+            '00000002 [SR] Repairing 1 components'
+            '00000003 [SR] Repairing 10 components'
+            '00000004 [SR] Cannot repair member file [l:10]"x.dll"'
+            '00000005 [SR] Repairing corrupted file x'
+            '00000006 [SR] Repaired file x'
+        )
+    }
+
+    It 'writes only the no-results row when the only repair line counts zero components' {
+        Set-Content -LiteralPath $script:Log -Value '2024-05-01 10:00:00, Info                  CSI    00000001 [SR] Repairing 0 components'
+        Invoke-CbsLogParse -OutputPath $script:Out -CbsLogPath $script:Log
+        $rows = @(Import-Csv -LiteralPath (Join-Path $script:Out 'parsedcbs.csv'))
+        $rows.ResultString | Should -Be @('No SFC Repairs or Corruption Found')
     }
 
     It 'writes to the machine SUPPORT_LOGS_PATH when no parameter is given' {
