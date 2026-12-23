@@ -3,6 +3,7 @@
 #   1. Every Tests/Unit/*.Tests.ps1 names an existing script (no orphaned test file).
 #   2. No tracked file name contains a space.
 #   3. Every module manifest passes Test-ModuleManifest.
+#   4. INVENTORY.md has exactly one row per tracked .ps1/.psm1 outside Tests/ (issue #141).
 # Nothing here runs a script under test: the checks read file names, and Test-ModuleManifest
 # reads the manifest. Each check has a planted fixture that it must flag, so a check cannot
 # silently stop working.
@@ -43,6 +44,10 @@ BeforeAll {
     }
     $script:trackedFiles = @(($raw -join '') -split "`0" | Where-Object { $_ })
 
+    # Extract the backtick-quoted path from each INVENTORY.md table row.
+    $inventoryPath = Join-Path $script:repoRoot 'INVENTORY.md'
+    $script:inventoryRows = @(Get-Content -LiteralPath $inventoryPath | Where-Object { $_ -match '^\|\s*`([^`]+)`' } | ForEach-Object { $Matches[1] })
+
     # Returns the test file's target name when no tracked .ps1 or .psm1 outside Tests/ has that
     # base name (exact case); returns nothing when the target exists. Pure: takes the file list.
     function Get-OrphanedTestFile {
@@ -62,6 +67,21 @@ BeforeAll {
     function Get-SpaceInNamePath {
         param([Parameter(Mandatory)][string[]]$TrackedPath)
         @($TrackedPath | Where-Object { $_ -match ' ' })
+    }
+
+    # Returns the inventory rows whose path is not a tracked non-test .ps1/.psm1, the tracked
+    # non-test .ps1/.psm1 paths that have no inventory row, and any inventory path that appears
+    # more than once. Pure: takes the file list and the inventory table row paths.
+    function Get-InventoryDrift {
+        param(
+            [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$TrackedPath,
+            [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$InventoryPath
+        )
+        $expected = @($TrackedPath | Where-Object { $_ -notmatch '^Tests/' -and $_ -match '(?i)\.psm?1$' })
+        $extra = @($InventoryPath | Where-Object { $_ -cnotin $expected })
+        $missing = @($expected | Where-Object { $_ -cnotin $InventoryPath })
+        $duplicates = @($InventoryPath | Group-Object -NoElement | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
+        @{ Extra = $extra; Missing = $missing; Duplicates = $duplicates }
     }
 
     # Returns the Test-ModuleManifest failure message for a manifest, or nothing when it passes.
@@ -192,6 +212,73 @@ Describe 'Repository: module manifests' {
 
         It 'passes a valid manifest' {
             Get-ManifestProblem -Path $script:good | Should -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Repository: INVENTORY.md matches the tracked file list' {
+    It 'finds inventory rows to check' {
+        $script:inventoryRows.Count | Should -BeGreaterThan 0 -Because 'INVENTORY.md has no table rows, so the drift check checked nothing'
+    }
+
+    It 'has no inventory row for an untracked or test file' {
+        $drift = Get-InventoryDrift -TrackedPath $script:trackedFiles -InventoryPath $script:inventoryRows
+        $drift.Extra | Should -BeNullOrEmpty -Because ('these INVENTORY.md rows name files that are not tracked non-test .ps1/.psm1: ' + ($drift.Extra -join '; '))
+    }
+
+    It 'has an inventory row for every tracked non-test .ps1/.psm1' {
+        $drift = Get-InventoryDrift -TrackedPath $script:trackedFiles -InventoryPath $script:inventoryRows
+        $drift.Missing | Should -BeNullOrEmpty -Because ('these tracked files have no INVENTORY.md row: ' + ($drift.Missing -join '; '))
+    }
+
+    It 'has no duplicate inventory rows' {
+        $drift = Get-InventoryDrift -TrackedPath $script:trackedFiles -InventoryPath $script:inventoryRows
+        $drift.Duplicates | Should -BeNullOrEmpty -Because ('these paths appear more than once in INVENTORY.md: ' + ($drift.Duplicates -join '; '))
+    }
+
+    It 'documents a total count that matches the row count' {
+        $inventoryPath = Join-Path $script:repoRoot 'INVENTORY.md'
+        $content = Get-Content -LiteralPath $inventoryPath
+        $headerLine = $content | Where-Object { $_ -match '\((\d+) files\)' } | Select-Object -First 1
+        $documentedTotal = [int]$Matches[1]
+        $documentedTotal | Should -Be $script:inventoryRows.Count -Because "INVENTORY.md header says $documentedTotal files but has $($script:inventoryRows.Count) rows"
+    }
+
+    Context 'detection on planted fixtures' {
+        It 'flags an inventory row for a file that is not tracked' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1') -InventoryPath @('Sensors/Get-Real-Sensor.ps1', 'Sensors/Get-Gone-Sensor.ps1')
+            $drift.Extra | Should -Be 'Sensors/Get-Gone-Sensor.ps1'
+        }
+
+        It 'flags a tracked file with no inventory row' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1', 'Sensors/Get-New-Sensor.ps1') -InventoryPath @('Sensors/Get-Real-Sensor.ps1')
+            $drift.Missing | Should -Be 'Sensors/Get-New-Sensor.ps1'
+        }
+
+        It 'flags a duplicate inventory row' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1') -InventoryPath @('Sensors/Get-Real-Sensor.ps1', 'Sensors/Get-Real-Sensor.ps1')
+            $drift.Duplicates | Should -Be 'Sensors/Get-Real-Sensor.ps1'
+        }
+
+        It 'ignores tracked files under Tests/' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1', 'Tests/Helper.ps1') -InventoryPath @('Sensors/Get-Real-Sensor.ps1')
+            $drift.Missing | Should -BeNullOrEmpty
+            $drift.Extra | Should -BeNullOrEmpty
+            $drift.Duplicates | Should -BeNullOrEmpty
+        }
+
+        It 'ignores tracked non-script files' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1', 'README.md') -InventoryPath @('Sensors/Get-Real-Sensor.ps1')
+            $drift.Missing | Should -BeNullOrEmpty
+            $drift.Extra | Should -BeNullOrEmpty
+            $drift.Duplicates | Should -BeNullOrEmpty
+        }
+
+        It 'passes when inventory and tracked files agree' {
+            $drift = Get-InventoryDrift -TrackedPath @('Sensors/Get-Real-Sensor.ps1', 'Modules/Mod.psm1') -InventoryPath @('Sensors/Get-Real-Sensor.ps1', 'Modules/Mod.psm1')
+            $drift.Missing | Should -BeNullOrEmpty
+            $drift.Extra | Should -BeNullOrEmpty
+            $drift.Duplicates | Should -BeNullOrEmpty
         }
     }
 }

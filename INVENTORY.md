@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (200 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (201 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,11 +33,11 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 | --- | --- |
-| keep | 180 |
+| keep | 181 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 200 |
+| total | 201 |
 
 No module-backed wrappers remain in powershell-utilities: #56 moved each one here with its module
 functions inlined, the malformed PATH sensor last (#156). The malformed PATH sensor is now a
@@ -134,6 +134,7 @@ only reads its file. The drive-health, shadow-storage and Office-version package
 | `Modules/TaniumDeployPackage/Private/Get-CompactOSName.ps1` | maps an OS string to a compact name (Win10/Win11/WinSvr...) | module | no | missing DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Private/Get-InstallerVersion.ps1` | extracts version info from MSIX/AppX/MSI installer files | module | no | missing NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Private/Get-SizeInMB.ps1` | converts a size string (KB/MB/GB) to megabytes | module | no | missing DESCRIPTION, EXAMPLE, NOTES | none found | keep |
+| `Modules/TaniumDeployPackage/Private/Get-SupportLogFolderBlock.ps1` | returns the script text that picks the log folder at run time for generated deploy scripts (SUPPORT_LOGS_PATH else TEMP, with Start-LogTranscript fallback) | module | no | missing EXAMPLE, NOTES | generated text is 5.1-compatible; function uses a literal here-string | keep |
 | `Modules/TaniumDeployPackage/Public/Get-InstallerDefaults.ps1` | loads installer type defaults (switches, timeouts, success codes) | module | no | missing NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Public/Invoke-FileDownload.ps1` | downloads a file via BITS with WebClient fallback | module | no | missing NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Public/New-InstallScript.ps1` | generates a Tanium Deploy install wrapper script | module | no | missing SYNOPSIS, DESCRIPTION, PARAMETER, EXAMPLE, NOTES | none found | keep |
