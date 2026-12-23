@@ -408,6 +408,12 @@ Rule: a sensor MUST finish in under 1000 ms on target endpoints. This is a
 repository requirement for all sensors in this repo, regardless of the Tanium
 console's configurable runtime indicators.
 
+Tanium also enforces a hard ceiling: a sensor MUST finish within 15 seconds in
+its worst case. Tanium kills a sensor that runs longer, the endpoint returns no
+data, and repeated slow runs get the sensor quarantined on that endpoint. Every
+bounded call in a sensor adds up to its stated worst case, so the sensor's
+`.NOTES` records the worst-case runtime and what bounds it.
+
 Checked by review (runtime is measured, not parsed).
 
 ### R-19 No prompts
@@ -428,6 +434,10 @@ rows into one string.
 Write-Output 'ComputerModel|Version|Build'   # one row, three columns
 Write-Output 'Microsoft Windows 11 Pro'      # single value, simple string
 ```
+
+Return only what the question needs: no timestamps or verbose text unless the
+question asks for them (R-33). Tanium sends every row from every endpoint over
+the network, so each row costs bandwidth on every run.
 
 Checked by #46 (output only through the success stream); the fixed column count and
 delimiter are checked by review against the sensor definition.
@@ -479,6 +489,56 @@ found, record it here with its source.
 
 Sources: [Tanium Server and Client 7.6.2.1204 release notes](https://kb.tanium.com/Release_Notes_Tanium_Server_and_Tanium_Client_(Version_7.6.2.1204))
 and [Sensor creation](https://kb.tanium.com/Sensor_Creation_6.2).
+
+Checked by review.
+
+### R-35 No network calls
+
+Rule: a sensor MUST NOT make a network call of any kind: no HTTP, FTP, ping,
+traceroute, or DNS lookups, and no Active Directory or LDAP queries. Code can
+reach the network under some conditions without looking like it does, so a
+sensor also avoids local services that can be slow to answer, or bounds the
+call with a timeout (as #153 does with `-OperationTimeoutSec`).
+
+Source: Tanium sensor best practices (linked in #162).
+
+Checked by review. Automatable checks (the network cmdlets `Invoke-WebRequest`,
+`Invoke-RestMethod`, `Test-Connection`, `Resolve-DnsName`, `[System.Net.*]`,
+`ADSI`, and `Get-AD*` in a sensor) are requested under #46.
+
+### R-36 No remote file systems
+
+Rule: a sensor MUST NOT read a remote path: no UNC paths
+(`\\example.invalid\share`, a reserved host), no
+mapped network drives, and no symbolic links or junctions that resolve to
+either. That includes paths a sensor gets indirectly:
+
+- PATH scans, where `$env:Path` can hold UNC entries;
+- paths taken from parameters, for parameterized sensors.
+
+Check that a path is local before touching it (`[System.IO.Path]::IsPathRooted`
+and not starting with `\\`, plus a fixed-drive check where relevant), and skip
+anything else without touching it.
+
+Source: Tanium sensor best practices (linked in #162).
+
+Checked by review. An automatable check (a UNC path literal in a sensor) is
+requested under #46; paths from parameters stay checked by review.
+
+### R-37 Console naming
+
+Rule: name the sensor in the Tanium console `<Customer>-<WhatItDoes>`, with the
+customer prefix `JS-` for this repository, so custom content is told apart from
+Tanium's own. The file name follows R-01; the console name follows this rule.
+
+Checked by review.
+
+### R-38 Sensor languages
+
+Rule: on Windows, sensors in practice are VBScript, WQL, PowerShell, or Python
+(BES Relevance exists but is not used here). Every language follows R-17 to
+R-21 and R-35 to R-37. VBScript uses `Option Explicit`. Language-specific lint
+is added when the first sensor in that language lands.
 
 Checked by review.
 
