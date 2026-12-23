@@ -598,6 +598,10 @@ Describe 'Test-ScriptPatterns agent-callable rules' {
         @{ Name = '(Get-Host).UI'; Rule = 'agent-output'; Find = 'param($Value)'; Replace = 'param($Value) (Get-Host).UI.WriteLine(''x'')' }
         @{ Name = '$PSCmdlet.WriteObject'; Rule = 'agent-output'; Find = '$contract = '; Replace = "`$PSCmdlet.WriteObject('x')`n`$contract = " }
         @{ Name = 'output of ForEach-Object at script level'; Rule = 'agent-output'; Find = '$contract = '; Replace = "1..2 | ForEach-Object { `"x`$_`" }`n`$contract = " }
+        @{ Name = 'output of the % alias at script level'; Rule = 'agent-output'; Find = '$contract = '; Replace = "1..2 | % { 'x' }`n`$contract = " }
+        @{ Name = 'the echo alias at script level'; Rule = 'agent-output'; Find = '$contract = '; Replace = "echo 'x'`n`$contract = " }
+        @{ Name = 'SupportsShouldProcess set to false in parentheses'; Rule = 'agent-parameter'; Find = 'SupportsShouldProcess'; Replace = 'SupportsShouldProcess = ($false)' }
+        @{ Name = 'a merged warning with only the error stream discarded'; Rule = 'agent-output'; Find = '$contract = '; Replace = "Write-Warning 'x' 3>&1 2>`$null`n`$contract = " }
         @{ Name = 'output of a called block at script level'; Rule = 'agent-output'; Find = '$contract = '; Replace = "& { Write-Output 'x' }`n`$contract = " }
         @{ Name = 'Write-Output with only the error stream redirected'; Rule = 'agent-output'; Find = '$contract = '; Replace = "Write-Output 'x' 2>`$null`n`$contract = " }
         @{ Name = 'a bare value with only the error stream redirected'; Rule = 'agent-output'; Find = '$contract = '; Replace = "'x' 2>`$null`n`$contract = " }
@@ -644,6 +648,9 @@ Describe 'Test-ScriptPatterns agent-callable rules' {
         @{ Name = 'an import path with -Resolve'; Find = 'AgentContract.psd1'')'; Replace = 'AgentContract.psd1'' -Resolve)' }
         @{ Name = 'an import path with braces'; Find = '(Join-Path -Path $PSScriptRoot -ChildPath ''../../Modules/AgentContract/AgentContract.psd1'')'; Replace = '"${PSScriptRoot}/../../Modules/AgentContract/AgentContract.psd1"' }
         @{ Name = 'warnings that go somewhere else'; Find = '$contract = '; Replace = "Write-Warning 'x' *>`$null; `$w = Write-Warning 'x' 3>&1; & { Write-Warning 'x' } 3>`$null`n`$contract = " }
+        @{ Name = 'a warning merged into discarded output'; Find = '$contract = '; Replace = "Write-Warning 'x' 3>&1 > `$null`n`$contract = " }
+        @{ Name = 'SupportsShouldProcess set to true in parentheses'; Find = 'SupportsShouldProcess'; Replace = 'SupportsShouldProcess = ($true)' }
+        @{ Name = 'an import through the ipmo alias'; Find = 'Import-Module -Name'; Replace = 'ipmo -Name' }
         @{ Name = 'a decrement at script level'; Find = '$contract = '; Replace = "`$i = 0; `$i--; ++`$i`n`$contract = " }
         @{ Name = 'an increment at script level'; Find = '$contract = '; Replace = "`$i = 0; `$i++`n`$contract = " }
         @{ Name = 'ConvertTo-Json with -Depth'; Find = 'param($Value)'; Replace = 'param($Value) $null = $Value | ConvertTo-Json -Depth 5' }

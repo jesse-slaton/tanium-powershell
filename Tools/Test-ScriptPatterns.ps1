@@ -162,6 +162,8 @@ $script:WriteCommand = @('Set-Content', 'Add-Content', 'Out-File', 'Remove-Item'
     'Move-Item', 'New-Item', 'Export-Clixml', 'Export-Csv', 'Rename-Item', 'Set-Item', 'Set-ItemProperty')
 $script:WebCommand = @('Invoke-WebRequest', 'Invoke-RestMethod')
 $script:AgentMarker = '^#\s*agent-callable\s*$'
+# Short names, so that an alias does not hide a command from the agent-* rules.
+$script:AgentAlias = @{ '%' = 'ForEach-Object'; 'foreach' = 'ForEach-Object'; 'echo' = 'Write-Output'; 'write' = 'Write-Output'; 'oh' = 'Out-Host'; 'ipmo' = 'Import-Module' }
 $script:HostOutputCommand = @('Write-Host', 'Out-Host', 'Out-Default')
 $script:SilentValue = @('SilentlyContinue', 'Ignore')
 $script:PreferenceName = @('ErrorActionPreference', 'WarningActionPreference',
@@ -599,6 +601,12 @@ function Get-AgentFinding {
         param([int]$Line, [string]$Rule, [string]$Message)
         [pscustomobject]@{ Line = $Line; Rule = $Rule; Message = $Message }
     }
+    $getDetail = {
+        param($Node)
+        $detail = Get-CommandDetail -Command $Node
+        if ($detail.Name -and $script:AgentAlias.ContainsKey($detail.Name)) { $detail.Name = $script:AgentAlias[$detail.Name] }
+        $detail
+    }
     $isScriptLevel = {
         param($Node)
         for ($parent = $Node.Parent; $parent; $parent = $parent.Parent) {
@@ -606,7 +614,7 @@ function Get-AgentFinding {
             if ($parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
                 $caller = $parent.Parent
                 if ($caller -isnot [System.Management.Automation.Language.CommandAst]) { return $false }
-                if ($caller.CommandElements[0] -ne $parent -and (Get-CommandDetail -Command $caller).Name -ne 'ForEach-Object') { return $false }
+                if ($caller.CommandElements[0] -ne $parent -and (& $getDetail $caller).Name -ne 'ForEach-Object') { return $false }
             }
         }
         return $true
@@ -618,7 +626,8 @@ function Get-AgentFinding {
         for ($child = $Node; $child.Parent; $child = $child.Parent) {
             $parent = $child.Parent
             if ($child -is [System.Management.Automation.Language.CommandBaseAst]) {
-                foreach ($redirection in $child.Redirections) {
+                # Merges first: with 3>&1 > $null the parser lists the file before the merge.
+                foreach ($redirection in @($child.Redirections | Sort-Object -Property { $_ -is [System.Management.Automation.Language.FileRedirectionAst] })) {
                     if ($redirection.FromStream.ToString() -notin $Stream, 'All') { continue }
                     if ($redirection -is [System.Management.Automation.Language.FileRedirectionAst]) { return $true }
                     $Stream = 'Output'
@@ -641,7 +650,7 @@ function Get-AgentFinding {
         })
     if ($marker.Count -eq 0) {
         foreach ($node in $command) {
-            if ((Get-CommandDetail -Command $node).Name -eq 'Invoke-AgentContract') {
+            if ((& $getDetail $node).Name -eq 'Invoke-AgentContract') {
                 & $new $node.Extent.StartLineNumber 'agent-marker' 'calls Invoke-AgentContract without the "# agent-callable" marker'
             }
         }
@@ -662,7 +671,7 @@ function Get-AgentFinding {
             if ($attribute.TypeName.Name -ne 'CmdletBinding') { continue }
             foreach ($named in $attribute.NamedArguments) {
                 if ($named.ArgumentName -eq 'SupportsShouldProcess') {
-                    $supports = $named.ExpressionOmitted -or $named.Argument.Extent.Text -eq '$true'
+                    $supports = $named.ExpressionOmitted -or (Get-BooleanLiteral $named.Argument) -eq $true
                 }
             }
         }
@@ -685,7 +694,7 @@ function Get-AgentFinding {
         $last = $null
         if ($item -isnot [System.Management.Automation.Language.PipelineAst] -or
             $item.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst]) { continue }
-        $detail = Get-CommandDetail -Command $item.PipelineElements[0]
+        $detail = & $getDetail $item.PipelineElements[0]
         if ($item.PipelineElements.Count -eq 1) { $last = $detail.Name }
         if ($detail.Name -ne 'Import-Module') { continue }
         $target = if ($detail.Parameters.ContainsKey('Name')) { $detail.Parameters['Name'] } elseif ($detail.Positional.Count -gt 0) { $detail.Positional[0] } else { $null }
@@ -722,7 +731,7 @@ function Get-AgentFinding {
     }
 
     foreach ($node in $command) {
-        $detail = Get-CommandDetail -Command $node
+        $detail = & $getDetail $node
         $line = $node.Extent.StartLineNumber
         if ($script:HostOutputCommand -contains $detail.Name) {
             & $new $line 'agent-output' "$($detail.Name) prints outside the JSON result"
