@@ -35,10 +35,6 @@ Admin scripts manage the Tanium Client itself, including Tanium Patch and Tanium
     Returns: 1.6.5.1234
 
 .NOTES
-    Author: Jesse Slaton
-    Created: YYYY-MM-DD
-    Modified: YYYY-MM-DD
-
     Prerequisites:
     - Tanium Client installed
     - Administrative privileges
@@ -114,9 +110,6 @@ Every Admin script and function must have full comment-based help:
     }
 
 .NOTES
-    Author: Jesse Slaton
-    Created: 2022-01-15
-    Modified: 2025-10-14
     Version: 1.1
 
     Prerequisites:
@@ -305,7 +298,6 @@ function Start-TaniumClientPatchScan {
         Initiates a patch scan and waits for completion
 
     .NOTES
-        Author: Jesse Slaton
         Requires:
         - Tanium Client with Patch module installed
         - Administrative privileges

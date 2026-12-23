@@ -16,8 +16,9 @@ Deploy Packages handle software lifecycle management: installation, updates, and
 
 ## Documentation Standards
 
-Every script uses comment-based help as its header, with the Author, Created and
-Modified lines in `.NOTES` (STANDARDS.md R-07). The deploy-package rules are
+Every script uses comment-based help as its header; `.NOTES` holds prerequisites
+and Tanium specifications, and git history records author and dates (STANDARDS.md
+R-07). The deploy-package rules are
 STANDARDS.md R-26 to R-27. See [STANDARDS.md](../STANDARDS.md).
 
 ## MSI-Based Deployments
