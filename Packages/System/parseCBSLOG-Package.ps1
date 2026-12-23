@@ -8,7 +8,8 @@
     Reads C:\Windows\Logs\CBS\CBS.log, keeps the [SR] lines that report Repairing, Corrupted,
     Cannot Repair or Repaired, and writes DateTime, LogLevel, Source and ResultString columns to
     parsedcbs.csv, overwriting any earlier file. When no line matches, the file holds one
-    'No SFC Repairs or Corruption Found' row.
+    'No SFC Repairs or Corruption Found' row. The line 'Repairing 0 components', which every SFC
+    scan logs on a healthy machine, is not counted as a repair.
 
     The folder for parsedcbs.csv (R-24) is the first of: the -OutputPath parameter; the machine
     environment variable SUPPORT_LOGS_PATH (read with [Environment]::GetEnvironmentVariable(name,
@@ -76,7 +77,8 @@ function Invoke-CbsLogParse {
         [string]$CbsLogPath = 'C:\Windows\Logs\CBS\CBS.log'
     )
 
-    $linePattern = "^\s*\[SR\].*(Repairing|Corrupted|Cannot Repair|Repaired)"
+    # Every SFC scan logs "Repairing 0 components", even on a healthy machine, so it is not a repair.
+    $linePattern = "\[SR\].*(Repairing(?! 0 components)|Corrupted|Cannot Repair|Repaired)"
     $parsingPattern = "^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]), (\w+)\s+(\w+)\s+(.*)"
 
     $outputDirectory = $PSCmdlet.GetUnresolvedProviderPathFromPSPath((Resolve-SupportFolder -Path $OutputPath -VariableName 'SUPPORT_LOGS_PATH'))
