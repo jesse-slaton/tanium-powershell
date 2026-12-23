@@ -90,6 +90,19 @@ BeforeAll {
             foreach ($name in @($names | Where-Object { $_ -cnotin $ShardName })) { "matrix ${i}: '$name' is not a shard in Tests/shards.psd1" }
         }
     }
+
+    # Returns one problem per PowerShell7Only entry that is in no shard or that Windows PowerShell
+    # could run. Pure: takes the text of each file.
+    function Get-PowerShell7OnlyProblem {
+        param(
+            [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ShardPath,
+            [Parameter(Mandatory)][hashtable]$Text
+        )
+        foreach ($path in $Text.Keys) {
+            if ($ShardPath -cnotcontains $path) { "not in a shard: $path" }
+            if ($Text[$path] -notmatch '\A#Requires -Version 7\.\d+\r?\n') { "does not start with #Requires -Version 7.x: $path" }
+        }
+    }
 }
 
 Describe 'Pester shards: Tests/shards.psd1' {
@@ -121,7 +134,24 @@ Describe 'Pester shards: Tests/shards.psd1' {
         $problem | Should -BeNullOrEmpty -Because ('.github/workflows/test.yml must run every shard on both legs: ' + ($problem -join '; '))
     }
 
+    It 'leaves only tests that need PowerShell 7 out of the Windows PowerShell 5.1 leg' {
+        $text = @{}
+        foreach ($path in @($script:shardData.PowerShell7Only)) { $text[$path] = [System.IO.File]::ReadAllText((Join-Path $script:repoRoot $path)) }
+        $problem = @(Get-PowerShell7OnlyProblem -ShardPath @($script:shardList | ForEach-Object { @($_.Paths) }) -Text $text)
+        $problem | Should -BeNullOrEmpty
+    }
+
     Context 'detection on planted fixtures' {
+        It 'flags a PowerShell7Only entry that is in no shard' {
+            Get-PowerShell7OnlyProblem -ShardPath @('./Tests/A.Tests.ps1') -Text @{ './Tests/B.Tests.ps1' = "#Requires -Version 7.4`n" } |
+                Should -Be 'not in a shard: ./Tests/B.Tests.ps1'
+        }
+
+        It 'flags a PowerShell7Only entry that Windows PowerShell could run' {
+            Get-PowerShell7OnlyProblem -ShardPath @('./Tests/A.Tests.ps1') -Text @{ './Tests/A.Tests.ps1' = "#Requires -Version 5.1`n" } |
+                Should -Be 'does not start with #Requires -Version 7.x: ./Tests/A.Tests.ps1'
+        }
+
         It 'flags a test file that is in no shard' {
             Get-ShardCoverageProblem -TestPath @('Tests/A.Tests.ps1', 'Tests/Unit/B.Tests.ps1') -ShardPath @('./Tests/A.Tests.ps1') |
                 Should -Contain 'missing: Tests/Unit/B.Tests.ps1'

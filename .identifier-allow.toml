@@ -35,6 +35,8 @@ hosts = [
   "ipify.org",
   "wmflabs.org",
   "clients.config.office.net",
+  # The public documentation site of the sibling repository, in the help links of copied modules.
+  "jesse-slaton.github.io",
 ]
 
 # RFC 5737 documentation ranges, plus the public DNS resolvers the GeoIP tests use.

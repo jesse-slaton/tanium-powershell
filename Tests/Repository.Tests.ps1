@@ -31,7 +31,10 @@ BeforeDiscovery {
         # empty parent throws, so check the parent first.
         $parent = Split-Path -Parent -Path $relative
         if ($parent -and [System.IO.Path]::GetFileNameWithoutExtension($relative) -ceq (Split-Path -Leaf -Path $parent)) {
-            @{ RelativePath = $relative }
+            # On Windows PowerShell, Test-ModuleManifest fails for a module that needs PowerShell 7.
+            # The PowerShell 7 leg checks every manifest.
+            $needs = [version](Import-PowerShellDataFile -Path (Join-Path $root $relative))['PowerShellVersion']
+            @{ RelativePath = $relative; TooNew = ($PSVersionTable.PSVersion.Major -lt 6 -and $needs -and $needs -gt $PSVersionTable.PSVersion) }
         }
     }
 }
@@ -181,7 +184,7 @@ Describe 'Repository: module manifests' {
         $other | Should -BeNullOrEmpty -Because ('a .psd1 outside the Modules/Name/Name.psd1 layout is not checked as a manifest: ' + ($other -join '; '))
     }
 
-    It '<RelativePath> passes Test-ModuleManifest' -ForEach $script:manifests {
+    It '<RelativePath> passes Test-ModuleManifest' -ForEach @($script:manifests | Where-Object { -not $_.TooNew }) {
         $problem = Get-ManifestProblem -Path (Join-Path $script:repoRoot $RelativePath)
         $problem | Should -BeNullOrEmpty
     }

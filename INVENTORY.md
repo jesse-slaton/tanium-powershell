@@ -1,6 +1,6 @@
 # Script inventory
 
-One row per tracked `.ps1`/`.psm1` file outside `Tests/` (201 files), with what it does, its Tanium
+One row per tracked `.ps1`/`.psm1` file outside `Tests/` (208 files), with what it does, its Tanium
 role, whether it runs on endpoints, PowerShell 5.1 / 7.x compatibility notes, and a decision: keep,
 fix, retire, or move to powershell-utilities. Tracking issue: #50.
 
@@ -33,11 +33,11 @@ function files stay as this repository's own code or are retired with it is #29'
 
 | Decision | Files |
 | --- | --- |
-| keep | 181 |
+| keep | 188 |
 | fix | 3 |
 | retire | 16 |
 | move | 1 |
-| total | 201 |
+| total | 208 |
 
 No module-backed wrappers remain in powershell-utilities: #56 moved each one here with its module
 functions inlined, the malformed PATH sensor last (#156). The malformed PATH sensor is now a
@@ -128,6 +128,13 @@ only reads its file. The drive-health, shadow-storage and Office-version package
 | `Admin/Software/UpdateCatalogPackage/Get-UpdateCatalogPackage.ps1` | fetches Windows updates from MS Update Catalog and generates Tanium Deploy packages | admin/API script | no | Complete | none found | keep |
 | `Admin/Software/WinGetPackage/Get-WinGetPackage.ps1` | fetches WinGet package info and generates Tanium Deploy packages | admin/API script | no | missing PARAMETER | none found | keep |
 | `Admin/System/Invoke-TaniumClientPatchPostUpgradePatchDeployment-Package.ps1` | removes action lock, starts Patch, forces a scan and creates a deployment | admin/API script (TaniumClient module function) | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
+| `Modules/AgentContract/AgentContract.psm1` | module loader for the AgentContract module | module | no | n/a | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Private/ConvertTo-AgentFailure.ps1` | turns an error into the exit code and JSON error line of the agent contract, and holds the exit code table | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Private/Get-AgentParameter.ps1` | checks the parameter table of an agent-callable script and the values it was given | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Private/Invoke-AgentRun.ps1` | plans, checks the plan token, and applies the items of an agent-callable script | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Private/Resolve-AgentPath.ps1` | reads the allowed root from the machine variable and checks paths against it | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Public/Exit-AgentContract.ps1` | stops an agent-callable script with one of the failure kinds | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
+| `Modules/AgentContract/Public/Invoke-AgentContract.ps1` | runs an agent-callable script: input checks, dry run, plan token and apply | module | no | Complete | needs PowerShell 7.4; parses on 5.1 | keep |
 | `Modules/TaniumClient.psm1` | dot-sources all .ps1 under Modules/ recursively (leftover module loader) | module | no | n/a | none found | keep |
 | `Modules/TaniumDeployPackage/Classes/PackageMetadata.Class.ps1` | PackageMetadata PowerShell class for Tanium Deploy package metadata | module | no | missing SYNOPSIS, DESCRIPTION, EXAMPLE, NOTES | none found | keep |
 | `Modules/TaniumDeployPackage/Private/Get-ArchitectureFromString.ps1` | parses an architecture string (x64/x86/ARM64) | module | no | missing DESCRIPTION, EXAMPLE, NOTES | none found | keep |
