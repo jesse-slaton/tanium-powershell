@@ -684,7 +684,13 @@ Checked by machine:
 the module collects them. The blocks of `ForEach-Object`, `&` and `.` count as the code around them. The
 module checks the rest of the parameter table on every run, and stops with exit code 70 when it is wrong.
 
-Needs review, because the gate reads the code and does not run it:
+Each marked script also needs a case file in `Tests/AgentReplay/`. `Tests/AgentReplay.Tests.ps1` uses it
+to run the script the way an agent misuses it: paths outside the root, missing and out-of-range values,
+no token or the token of another plan, too many items, an invented flag, and the same apply run twice.
+CI fails when a marked script has no case file. The
+[guide](./docs/guides/agent-scripts.md#agent-replay-cases) describes the file.
+
+Needs review. The gate does not run the code, and the replay sees only the paths that it runs:
 
 - How the script is started: documentation, scheduled tasks and agent instructions follow the launch rule.
 - Nothing else prints before the contract call: a command whose output is not captured, a function that
@@ -700,9 +706,10 @@ Why: an agent acts on exit codes and on what it reads from stdout, and it repeat
 stray line breaks the JSON, and a script without a dry run and a token changes things on the first guess.
 
 Checked by the `agent-*` rules of the [pattern gate](#pattern-gate), which skip the test folders of
-`.pattern-gate.toml`. `Tests/PatternPolicy.Tests.ps1` has a passing and a failing example of each. The
-review points above, and the folder of the script, are checked by review. The rule comes from
-jesse-slaton/powershell-utilities#375.
+`.pattern-gate.toml`, and by the replay in `Tests/AgentReplay.Tests.ps1`.
+`Tests/PatternPolicy.Tests.ps1` has a passing and a failing example of each gate rule. The review
+points above, and the folder of the script, are checked by review. The rule comes from
+jesse-slaton/powershell-utilities#375 and jesse-slaton/powershell-utilities#376.
 
 ## Package and sensor combo
 

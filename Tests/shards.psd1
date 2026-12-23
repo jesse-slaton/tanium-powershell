@@ -12,6 +12,7 @@
     # Each must also be in a shard below and start with #Requires -Version 7.x, which
     # Tests/Shards.Tests.ps1 checks, so a 5.1 test cannot be dropped from that leg by listing it here.
     PowerShell7Only = @(
+        './Tests/AgentReplay.Tests.ps1'
         './Tests/Unit/AgentContract.Tests.ps1'
     )
     Shards = @(
@@ -31,6 +32,7 @@
         @{
             Name = 'rest'
             Paths = @(
+                './Tests/AgentReplay.Tests.ps1'
                 './Tests/Encoding.Tests.ps1'
                 './Tests/Generator.Tests.ps1'
                 './Tests/Install-TestDependencies.Tests.ps1'

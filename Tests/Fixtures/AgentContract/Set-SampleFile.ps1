@@ -1,4 +1,5 @@
 #Requires -Version 7.4
+# agent-callable
 
 <#
 .SYNOPSIS
@@ -6,7 +7,8 @@
 .DESCRIPTION
     Tests/Unit/AgentContract.Tests.ps1 runs it in a child pwsh. AGENT_CONTRACT_TEST_ROOT replaces
     the machine variable reader (THROW makes the reader fail); without it the real reader runs.
-    -Mode makes a script block misbehave in one way. AGENT_CONTRACT_TEST_MISTAKE breaks the call.
+    -Mode makes a script block misbehave in one way. Tests/AgentReplay.Tests.ps1 replays misuse
+    against it, as against every marked script. AGENT_CONTRACT_TEST_MISTAKE breaks the call.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(

@@ -173,14 +173,15 @@ Describe 'Repository: module manifests' {
     }
 
     It 'has no tracked .psd1 that is not a module manifest (add a deliberate exception here if one is needed)' {
-        # Known non-manifest .psd1 data files. The pattern gate's shrinking baseline is data.
+        # Known non-manifest .psd1 data files. The pattern gate's shrinking baseline is data, and so
+        # are the case files in Tests/AgentReplay/, which AgentReplay.Tests.ps1 checks.
         $dataFiles = @('.pattern-baseline.psd1', 'Tests/shards.psd1')
         $manifestPaths = @($script:trackedFiles | Where-Object {
                 if ($_ -notmatch '(?i)\.psd1$') { return $false }
                 $parent = Split-Path -Parent -Path $_
                 return ($parent -and [System.IO.Path]::GetFileNameWithoutExtension($_) -ceq (Split-Path -Leaf -Path $parent))
             })
-        $other = @($script:trackedFiles | Where-Object { $_ -match '(?i)\.psd1$' -and $_ -cnotin $manifestPaths -and $_ -cnotin $dataFiles })
+        $other = @($script:trackedFiles | Where-Object { $_ -match '(?i)\.psd1$' -and $_ -cnotin $manifestPaths -and $_ -cnotin $dataFiles -and $_ -cnotmatch '^Tests/AgentReplay/[^/]+\.psd1$' })
         $other | Should -BeNullOrEmpty -Because ('a .psd1 outside the Modules/Name/Name.psd1 layout is not checked as a manifest: ' + ($other -join '; '))
     }
 
