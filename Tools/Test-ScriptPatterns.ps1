@@ -19,6 +19,15 @@
       ps51-syntax              syntax Windows PowerShell 5.1 cannot parse: ternary, ?? and ??=,
                                && and || pipeline chains, ?. and ?[]
       parse-error              the script does not parse at all (reported whatever the syntax rules)
+      agent-marker             a call of Invoke-AgentContract in a script without the marker comment
+                               "# agent-callable". The next rules apply only to scripts that have it
+      agent-requires           no #Requires -Version 7.4 line
+      agent-contract           no import of AgentContract.psd1 through $PSScriptRoot, a last statement
+                               that is not a call of Invoke-AgentContract, an exit, or a return
+                               that ends the script
+      agent-parameter          no SupportsShouldProcess, -Describe, -Apply or -PlanToken
+      agent-output             a print to the console, or output or a warning at script level
+      agent-json-depth         ConvertTo-Json without -Depth
 
     Warning-level rules:
       fixed-temp-name          a string constant ending in .tmp
@@ -84,12 +93,14 @@
     Runs the same rules against another repository, using its own .pattern-gate.toml.
 
 .NOTES
-    Version: 1.0.0
+    Version: 1.1.0
     Provenance: the rules were first written here for #176. This revision syncs the parse-error
     split from jesse-slaton/powershell-utilities#233 (commit 22f01e9, 2026-12-11). This copy
     deliberately keeps #Requires -Version 5.1 where that one declares 7.0 (see STANDARDS.md,
     Pattern gate); the two otherwise differ only in this note and cosmetic edits (parameter
     names, comment wording, formatting), with the per-repo settings in .pattern-gate.toml.
+    Version 1.1.0 adds the agent-* rules, copied from commit 7769c26 there (#228). The rule
+    shouldprocess-rethrow of that version is not here.
 #>
 [CmdletBinding()]
 param(
@@ -103,7 +114,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 
 $script:DefaultSeverity = @{
     'move-force-replace'       = 'error'
@@ -116,6 +127,12 @@ $script:DefaultSeverity = @{
     'fixed-temp-name'          = 'warning'
     'nested-confirm'           = 'warning'
     'test-child-stderr'        = 'warning'
+    'agent-marker'             = 'error'
+    'agent-requires'           = 'error'
+    'agent-contract'           = 'error'
+    'agent-parameter'          = 'error'
+    'agent-output'             = 'error'
+    'agent-json-depth'         = 'error'
     'suppression'              = 'error'
 }
 
@@ -130,6 +147,12 @@ $script:Hint = @{
     'fixed-temp-name'          = 'use a unique temporary path, for example [IO.Path]::GetTempFileName()'
     'nested-confirm'           = 'gate the write with if ($PSCmdlet.ShouldProcess(...)) or pass -WhatIf:$false -Confirm:$false'
     'test-child-stderr'        = 'set $ErrorActionPreference = ''Continue'' before capturing a native command with 2>&1'
+    'agent-marker'             = 'add the line "# agent-callable" below the #Requires line'
+    'agent-requires'           = 'start the script with #Requires -Version 7.4, which the AgentContract module needs'
+    'agent-contract'           = 'import the module as the agent-callable scripts guide shows, let Invoke-AgentContract end the script, and stop early with Exit-AgentContract inside a script block'
+    'agent-parameter'          = 'declare [CmdletBinding(SupportsShouldProcess)], [switch]$Apply, [string]$PlanToken and [switch]$Describe'
+    'agent-output'             = 'return data from the script blocks of Invoke-AgentContract, and write warnings only inside them'
+    'agent-json-depth'         = 'add -Depth, because the default of 2 cuts deeper data off'
     'suppression'              = 'write "# pattern-ok: <rule-id> <reason>" on the line or the line above'
 }
 
@@ -138,6 +161,10 @@ $script:PathCommand = @('Export-Clixml', 'Get-Content', 'Set-Content', 'Out-File
 $script:WriteCommand = @('Set-Content', 'Add-Content', 'Out-File', 'Remove-Item', 'Copy-Item',
     'Move-Item', 'New-Item', 'Export-Clixml', 'Export-Csv', 'Rename-Item', 'Set-Item', 'Set-ItemProperty')
 $script:WebCommand = @('Invoke-WebRequest', 'Invoke-RestMethod')
+$script:AgentMarker = '^#\s*agent-callable\s*$'
+# Short names, so that an alias does not hide a command from the agent-* rules.
+$script:AgentAlias = @{ '%' = 'ForEach-Object'; 'foreach' = 'ForEach-Object'; 'echo' = 'Write-Output'; 'write' = 'Write-Output'; 'oh' = 'Out-Host'; 'ipmo' = 'Import-Module' }
+$script:HostOutputCommand = @('Write-Host', 'Out-Host', 'Out-Default')
 $script:SilentValue = @('SilentlyContinue', 'Ignore')
 $script:PreferenceName = @('ErrorActionPreference', 'WarningActionPreference',
     'InformationActionPreference', 'ProgressActionPreference')
@@ -552,6 +579,197 @@ function Get-SuppressionFinding {
     }
 }
 
+function Get-AgentFinding {
+    <#
+    .SYNOPSIS
+        Returns the findings of the agent-callable rules in one parsed script (#375).
+
+    .DESCRIPTION
+        A script is agent-callable when it has the comment "# agent-callable" on a line of its own.
+        An unmarked script gets one finding, and only when it calls Invoke-AgentContract.
+
+        Script level means code that is not in a function or a script block. Inside those, output
+        and warnings can be right, because AgentContract collects them from its script blocks. The
+        blocks of ForEach-Object, & and . run in place, so they count as the code around them.
+    #>
+    param(
+        [System.Management.Automation.Language.ScriptBlockAst]$Ast,
+        [System.Management.Automation.Language.Token[]]$Token
+    )
+
+    $new = {
+        param([int]$Line, [string]$Rule, [string]$Message)
+        [pscustomobject]@{ Line = $Line; Rule = $Rule; Message = $Message }
+    }
+    $getDetail = {
+        param($Node)
+        $detail = Get-CommandDetail -Command $Node
+        if ($detail.Name -and $script:AgentAlias.ContainsKey($detail.Name)) { $detail.Name = $script:AgentAlias[$detail.Name] }
+        $detail
+    }
+    $isScriptLevel = {
+        param($Node)
+        for ($parent = $Node.Parent; $parent; $parent = $parent.Parent) {
+            if ($parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) { return $false }
+            if ($parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
+                $caller = $parent.Parent
+                if ($caller -isnot [System.Management.Automation.Language.CommandAst]) { return $false }
+                if ($caller.CommandElements[0] -ne $parent -and (& $getDetail $caller).Name -ne 'ForEach-Object') { return $false }
+            }
+        }
+        return $true
+    }
+    # Output that goes into an expression, a redirection or the next command is not printed. A
+    # warning is not printed when stream 3 is redirected, or merged into output that is captured.
+    $isCaptured = {
+        param($Node, [string]$Stream = 'Output')
+        for ($child = $Node; $child.Parent; $child = $child.Parent) {
+            $parent = $child.Parent
+            if ($child -is [System.Management.Automation.Language.CommandBaseAst]) {
+                # Merges first: with 3>&1 > $null the parser lists the file before the merge.
+                foreach ($redirection in @($child.Redirections | Sort-Object -Property { $_ -is [System.Management.Automation.Language.FileRedirectionAst] })) {
+                    if ($redirection.FromStream.ToString() -notin $Stream, 'All') { continue }
+                    if ($redirection -is [System.Management.Automation.Language.FileRedirectionAst]) { return $true }
+                    $Stream = 'Output'
+                }
+            }
+            if ($Stream -ne 'Output') { continue }
+            if ($parent -is [System.Management.Automation.Language.PipelineAst] -and $parent.PipelineElements[-1] -ne $child) { return $true }
+            if ($parent -is [System.Management.Automation.Language.ParenExpressionAst] -or
+                $parent -is [System.Management.Automation.Language.AssignmentStatementAst] -or
+                $parent -is [System.Management.Automation.Language.SubExpressionAst] -or
+                $parent -is [System.Management.Automation.Language.ArrayExpressionAst]) { return $true }
+        }
+        return $false
+    }
+
+    $command = @($Ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
+    $codeLine = @($Token | Where-Object { $_.Kind.ToString() -notin 'Comment', 'NewLine', 'EndOfInput' } | ForEach-Object { $_.Extent.StartLineNumber })
+    $marker = @($Token | Where-Object {
+            $_.Kind.ToString() -eq 'Comment' -and $_.Text -match $script:AgentMarker -and $codeLine -notcontains $_.Extent.StartLineNumber
+        })
+    if ($marker.Count -eq 0) {
+        foreach ($node in $command) {
+            if ((& $getDetail $node).Name -eq 'Invoke-AgentContract') {
+                & $new $node.Extent.StartLineNumber 'agent-marker' 'calls Invoke-AgentContract without the "# agent-callable" marker'
+            }
+        }
+        return
+    }
+    $markerLine = $marker[0].Extent.StartLineNumber
+
+    $required = if ($Ast.ScriptRequirements) { $Ast.ScriptRequirements.RequiredPSVersion } else { $null }
+    if ($required -ne [version]'7.4') {
+        & $new $markerLine 'agent-requires' 'no #Requires -Version 7.4 line'
+    }
+
+    # The parameters that AgentContract reads, and SupportsShouldProcess.
+    $supports = $false
+    $declared = @{}
+    if ($Ast.ParamBlock) {
+        foreach ($attribute in $Ast.ParamBlock.Attributes) {
+            if ($attribute.TypeName.Name -ne 'CmdletBinding') { continue }
+            foreach ($named in $attribute.NamedArguments) {
+                if ($named.ArgumentName -eq 'SupportsShouldProcess') {
+                    $supports = $named.ExpressionOmitted -or (Get-BooleanLiteral $named.Argument) -eq $true
+                }
+            }
+        }
+        foreach ($parameter in $Ast.ParamBlock.Parameters) {
+            $declared[$parameter.Name.VariablePath.UserPath] = $parameter.StaticType.Name
+        }
+    }
+    if (-not $supports) { & $new $markerLine 'agent-parameter' 'the script does not declare SupportsShouldProcess' }
+    foreach ($entry in @(@('Describe', 'SwitchParameter'), @('Apply', 'SwitchParameter'), @('PlanToken', 'String'))) {
+        if ($declared[$entry[0]] -ne $entry[1]) {
+            & $new $markerLine 'agent-parameter' "the script does not declare [$($entry[1] -replace 'Parameter$')]`$$($entry[0])"
+        }
+    }
+
+    # The import must be a statement of the script itself, so that no branch can skip it, and the
+    # contract call must be the last statement, because nothing after it runs.
+    $imported = $false
+    $last = $null
+    foreach ($item in @(foreach ($block in $Ast.BeginBlock, $Ast.ProcessBlock, $Ast.EndBlock) { if ($block) { $block.Statements } })) {
+        $last = $null
+        if ($item -isnot [System.Management.Automation.Language.PipelineAst] -or
+            $item.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandAst]) { continue }
+        $detail = & $getDetail $item.PipelineElements[0]
+        if ($item.PipelineElements.Count -eq 1) { $last = $detail.Name }
+        if ($detail.Name -ne 'Import-Module') { continue }
+        $target = if ($detail.Parameters.ContainsKey('Name')) { $detail.Parameters['Name'] } elseif ($detail.Positional.Count -gt 0) { $detail.Positional[0] } else { $null }
+        # In single quotes $PSScriptRoot is only text, so look for the variable itself.
+        $isRooted = $target -and $target.Find({
+                param($inner)
+                $inner -is [System.Management.Automation.Language.VariableExpressionAst] -and $inner.VariablePath.UserPath -eq 'PSScriptRoot'
+            }, $true)
+        if ($isRooted -and
+            $target.Extent.Text -match '\bAgentContract[''"\s\\/]+AgentContract\.psd1\b') { $imported = $true }
+    }
+    if (-not $imported) {
+        & $new $markerLine 'agent-contract' 'no Import-Module, outside any branch, that names $PSScriptRoot and AgentContract/AgentContract.psd1 itself'
+    }
+    if ($last -ne 'Invoke-AgentContract') {
+        & $new $markerLine 'agent-contract' 'the last statement of the script is not a call of Invoke-AgentContract'
+    }
+
+    # A script that ends early gives the caller no JSON, and after a return the exit code is 0.
+    foreach ($node in $Ast.FindAll({
+                param($inner)
+                $inner -is [System.Management.Automation.Language.ExitStatementAst] -or $inner -is [System.Management.Automation.Language.ReturnStatementAst]
+            }, $true)) {
+        $isExit = $node -is [System.Management.Automation.Language.ExitStatementAst]
+        if (-not $isExit) {
+            # In a function or any script block, return ends only that.
+            for ($parent = $node.Parent; $parent; $parent = $parent.Parent) {
+                if ($parent -is [System.Management.Automation.Language.FunctionDefinitionAst] -or
+                    $parent -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) { break }
+            }
+            if ($parent) { continue }
+        }
+        & $new $node.Extent.StartLineNumber 'agent-contract' "$(if ($isExit) { 'exit' } else { 'return' }) ends the script without the JSON result"
+    }
+
+    foreach ($node in $command) {
+        $detail = & $getDetail $node
+        $line = $node.Extent.StartLineNumber
+        if ($script:HostOutputCommand -contains $detail.Name) {
+            & $new $line 'agent-output' "$($detail.Name) prints outside the JSON result"
+        } elseif ((($detail.Name -eq 'Write-Warning' -and -not (& $isCaptured $node 'Warning')) -or
+                ($detail.Name -eq 'Write-Output' -and -not (& $isCaptured $node))) -and (& $isScriptLevel $node)) {
+            & $new $line 'agent-output' "$($detail.Name) at script level prints on stdout before the JSON result"
+        }
+        if ($detail.Name -eq 'ConvertTo-Json' -and -not $detail.Parameters.ContainsKey('Depth') -and -not $detail.Splatted) {
+            & $new $line 'agent-json-depth' 'ConvertTo-Json has no -Depth'
+        }
+    }
+    # [Console]::WriteLine(), [Console]::Out and $Host.UI.WriteLine(). $PSCmdlet.WriteObject() prints
+    # past AgentContract, also from its script blocks.
+    foreach ($node in $Ast.FindAll({ param($inner) $inner -is [System.Management.Automation.Language.MemberExpressionAst] }, $true)) {
+        if ($node.Extent.Text -match '(?i)^(\[(System\.)?Console\]::(Write|Out\b|Error\b|OpenStandard(Output|Error))|(\$Host|\$PSCmdlet\.Host|\(Get-Host\))\.UI\.Write|\$PSCmdlet\.Write(Object|Warning)\b)') {
+            & $new $node.Extent.StartLineNumber 'agent-output' 'writes to the console, outside the JSON result'
+        }
+    }
+    # A bare value, such as 'text' or $result, is output too.
+    foreach ($item in $Ast.FindAll({
+                param($inner)
+                $inner -is [System.Management.Automation.Language.PipelineAst] -and
+                ($inner.Parent -is [System.Management.Automation.Language.NamedBlockAst] -or
+                $inner.Parent -is [System.Management.Automation.Language.StatementBlockAst])
+            }, $true)) {
+        $value = $item.PipelineElements[-1]
+        if ($value -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+            (& $isCaptured $value) -or -not (& $isScriptLevel $item)) { continue }
+        # [void] prints nothing. $i++ and a method call may print nothing, so the gate cannot tell.
+        if ($value.Expression -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+            $value.Expression.Type.TypeName.Name -eq 'void') { continue }
+        if (($value.Expression -is [System.Management.Automation.Language.UnaryExpressionAst] -and
+                $value.Expression.TokenKind.ToString() -match '(PlusPlus|MinusMinus)$') -or
+            $value.Expression -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) { continue }
+        & $new $item.Extent.StartLineNumber 'agent-output' 'a value at script level prints on stdout before the JSON result'
+    }
+}
+
 function Get-PatternFinding {
     <#
     .SYNOPSIS
@@ -827,6 +1045,10 @@ function Get-PatternFinding {
                 & $add $inner.Extent.StartLineNumber 'nested-confirm' "$($innerDetail.Name) outside the ShouldProcess gate in $($function.Name)"
             }
         }
+    }
+
+    if (-not $IsTest) {
+        foreach ($item in (Get-AgentFinding -Ast $ast -Token $tokens)) { & $add $item.Line $item.Rule $item.Message }
     }
 
     # Suppression: a valid pattern-ok comment on the line or the line above.

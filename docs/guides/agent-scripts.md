@@ -85,6 +85,7 @@ repository root. The script makes one call, to
 
 ```powershell
 #Requires -Version 7.4
+# agent-callable
 
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -115,6 +116,9 @@ $contract = @{
 Invoke-AgentContract @contract
 ```
 
+- Keep the `# agent-callable` line. It marks the script, and the pattern gate checks marked scripts.
+  The rules, and which of them a person must review, are in
+  [STANDARDS.md](../../STANDARDS.md#r-39-agent-callable-scripts) (R-39).
 - The example leaves out the help. An admin script still needs full help (R-07 and R-29) and follows the
   other rules for admin scripts.
 - Keep the `$ErrorActionPreference = 'Stop'` line. Without it, a mistake in the call itself, such as

@@ -649,6 +649,61 @@ two `.EXAMPLE` entries, and every parameter documented with `.PARAMETER`.
 
 Checked by #45 (presence) and #48 (grade Complete).
 
+### R-39 Agent-callable scripts
+
+Rule: an admin/API script that an AI agent may run by itself is marked with this comment on a line of
+its own. Put it below the `#Requires` line, where a reader looks for it; the gate accepts it anywhere:
+
+```powershell
+#Requires -Version 7.4
+# agent-callable
+```
+
+The marker is opt-in, and this rule applies only to marked scripts. A sensor, a platform package or a
+Deploy package MUST NOT have it: Tanium runs those, and R-13 keeps them on Windows PowerShell 5.1. A
+marked script does its work through the `AgentContract` module, as the
+[agent-callable scripts guide](./docs/guides/agent-scripts.md) shows. The other rules for admin scripts
+still apply.
+
+Launch rule: start a marked script with `pwsh -NoProfile -NonInteractive -File <script>`, never with
+`-Command`. With `-Command`, PowerShell reads the arguments as code, and an exit code other than 0
+becomes 1.
+
+Checked by machine:
+
+| Pattern gate rule | Requires |
+| --- | --- |
+| `agent-marker` | the marker, in every script that calls `Invoke-AgentContract` |
+| `agent-requires` | `#Requires -Version 7.4` |
+| `agent-contract` | an `Import-Module` of `AgentContract.psd1` through `$PSScriptRoot`, with the path written in that command and outside any branch; `Invoke-AgentContract` as the last statement; no `exit`, and no `return` that ends the script |
+| `agent-parameter` | `SupportsShouldProcess`, `[switch]$Describe`, `[switch]$Apply` and `[string]$PlanToken` |
+| `agent-output` | no `Write-Host`, `Out-Host`, `Out-Default`, `[Console]`, `$Host.UI` or `$PSCmdlet` output anywhere, and no `Write-Output`, `Write-Warning` or bare value outside a function or script block |
+| `agent-json-depth` | `-Depth` on every `ConvertTo-Json` |
+
+`Write-Warning` and output are allowed inside the `GetItem`, `TestItem` and `SetItem` blocks, because
+the module collects them. The blocks of `ForEach-Object`, `&` and `.` count as the code around them. The
+module checks the rest of the parameter table on every run, and stops with exit code 70 when it is wrong.
+
+Needs review, because the gate reads the code and does not run it:
+
+- How the script is started: documentation, scheduled tasks and agent instructions follow the launch rule.
+- Nothing else prints before the contract call: a command whose output is not captured, a function that
+  prints, or an import without `3>$null`.
+- Nothing else ends the script before the contract call, such as an error or `[Environment]::Exit()`.
+- A splatted `ConvertTo-Json` has a `Depth`, and every `-Depth` is deep enough for the data.
+- `GetItem` changes nothing and lists the wanted result, `TestItem` checks what `SetItem` changes, and
+  `SetItem` changes only its item.
+- `PathProperty` names every item property that holds a path, and `MaxItem` is a sensible limit.
+- No secret is in an item, a warning or a message.
+
+Why: an agent acts on exit codes and on what it reads from stdout, and it repeats and guesses. One
+stray line breaks the JSON, and a script without a dry run and a token changes things on the first guess.
+
+Checked by the `agent-*` rules of the [pattern gate](#pattern-gate), which skip the test folders of
+`.pattern-gate.toml`. `Tests/PatternPolicy.Tests.ps1` has a passing and a failing example of each. The
+review points above, and the folder of the script, are checked by review. The rule comes from
+jesse-slaton/powershell-utilities#375.
+
 ## Package and sensor combo
 
 ### R-30 Work over 1000 ms
@@ -690,6 +745,7 @@ baseline entry added or raised over the base, and 0 otherwise.
 | `silentlycontinue-comment` | error | `-ErrorAction SilentlyContinue`/`Ignore`, or a preference set to them, with no comment on the line or the line above |
 | `ps51-syntax` | error | ternary, `??`/`??=`, `&&`/`\|\|`, `?.`/`?[]`; detected on a host that can parse the file |
 | `parse-error` | error | the file does not parse at all; on 5.1 that covers the constructs above too |
+| `agent-*` | error | six rules for [agent-callable scripts](#r-39-agent-callable-scripts) (R-39) |
 | `fixed-temp-name` | warning | a string constant ending in `.tmp` |
 | `nested-confirm` | warning | a file write in a `SupportsShouldProcess` function outside the gate, without `-WhatIf:$false -Confirm:$false` |
 | `test-child-stderr` | warning | in `Tests/`, `2>&1` in a block without `$ErrorActionPreference = 'Continue'` |
