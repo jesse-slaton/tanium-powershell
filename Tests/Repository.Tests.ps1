@@ -31,10 +31,10 @@ BeforeDiscovery {
         # empty parent throws, so check the parent first.
         $parent = Split-Path -Parent -Path $relative
         if ($parent -and [System.IO.Path]::GetFileNameWithoutExtension($relative) -ceq (Split-Path -Leaf -Path $parent)) {
-            # Test-ModuleManifest fails for a module that needs a newer PowerShell than this one. The
-            # other CI leg checks it.
+            # On Windows PowerShell, Test-ModuleManifest fails for a module that needs PowerShell 7.
+            # The PowerShell 7 leg checks every manifest.
             $needs = [version](Import-PowerShellDataFile -Path (Join-Path $root $relative))['PowerShellVersion']
-            @{ RelativePath = $relative; TooNew = ($needs -and $needs -gt $PSVersionTable.PSVersion) }
+            @{ RelativePath = $relative; TooNew = ($PSVersionTable.PSVersion.Major -lt 6 -and $needs -and $needs -gt $PSVersionTable.PSVersion) }
         }
     }
 }

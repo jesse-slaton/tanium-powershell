@@ -92,7 +92,7 @@ BeforeAll {
     }
 
     # Returns one problem per PowerShell7Only entry that is in no shard or that Windows PowerShell
-    # could run. Takes the first lines of each file as text, so it is pure.
+    # could run. Pure: takes the text of each file.
     function Get-PowerShell7OnlyProblem {
         param(
             [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ShardPath,

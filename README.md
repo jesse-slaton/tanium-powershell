@@ -88,9 +88,21 @@ Import-Module Pester -MinimumVersion 5.0
 Invoke-Pester -Path ./Tests -Output Detailed
 ```
 
+The test files in the `PowerShell7Only` list of `Tests/shards.psd1` need PowerShell 7.4. On Windows
+PowerShell 5.1, leave them out:
+
+```powershell
+$config = New-PesterConfiguration
+$config.Run.Path = './Tests'
+# Pester compares full paths, so each entry becomes a wildcard.
+$config.Run.ExcludePath = (Import-PowerShellDataFile -Path ./Tests/shards.psd1).PowerShell7Only -replace '^\.', '*'
+Invoke-Pester -Configuration $config
+```
+
 Each file in `Tests/Unit` is a stub for one script. A stub finds its script by exact file name
 and checks it with the PowerShell parser. It never runs the script, so the suite does not change
-the machine it runs on. A stub whose script is missing or ambiguous fails with a message that
+the machine it runs on. The exception is `AgentContract.Tests.ps1`, which runs a sample script in
+temporary folders. A stub whose script is missing or ambiguous fails with a message that
 names the script. The shared helpers are in `Tests/TestHelpers.psm1`.
 
 ## Git hooks
@@ -212,6 +224,8 @@ call: an automated agent must fix the failure instead.
 
 - [DOCUMENTATION_STANDARDS.md](./DOCUMENTATION_STANDARDS.md) - required patterns for every script
 - [ARCHIVED.md](./ARCHIVED.md) - retired scripts, and how to restore one
+- [Agent-callable scripts](./docs/guides/agent-scripts.md) - how to write an admin script that an AI
+  agent may run
 - `docs/` - hand-written design notes plus the per-script pages generated from the tree; what
   becomes of those generated pages is tracked in #23
 

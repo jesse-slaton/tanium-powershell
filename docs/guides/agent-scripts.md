@@ -10,7 +10,9 @@ the Tanium Client, most of them on Windows PowerShell 5.1, and keep their own ru
 
 The module comes from
 [powershell-utilities](https://github.com/jesse-slaton/powershell-utilities/tree/main/Modules/AgentContract).
-Its files here are exact copies. Fix a fault there first, and then copy the files again.
+Its files here, and `Tests/Unit/AgentContract.Tests.ps1`, are exact copies from commit
+`7769c26e0f71da2c2489a9eddd42fa3b268c9157`. Fix a fault there first, and then copy the
+files again. Only the test fixture differs, because every file here must parse on 5.1.
 
 The module needs PowerShell 7.4 or later, and it works only on Windows, because the allowed folder
 comes from a machine-level environment variable.
@@ -113,6 +115,8 @@ $contract = @{
 Invoke-AgentContract @contract
 ```
 
+- The example leaves out the help. An admin script still needs full help (R-07 and R-29) and follows the
+  other rules for admin scripts.
 - Keep the `$ErrorActionPreference = 'Stop'` line. Without it, a mistake in the call itself, such as
   a missing `SetItem`, can print an error and still exit 0.
 - Print nothing before the call. The module cannot stop output from before it runs, and warnings go
