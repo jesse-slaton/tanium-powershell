@@ -257,9 +257,10 @@ function Invoke-AgentReplayRun {
         if (-not [System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)) {
             throw "$File ended, but a program it started still held its output."
         }
-        # Before the snapshot, so that nothing the script started can write after it.
-        & $stop
-        $stop = $null
+        # Before the snapshot, so that nothing the script started can write after it. Cleared first,
+        # so that the finally block does not run it again when it throws.
+        $end, $stop = $stop, $null
+        & $end
         $after = Get-AgentReplayTree -Workspace $Workspace
         [pscustomobject]@{
             Code    = $process.ExitCode
