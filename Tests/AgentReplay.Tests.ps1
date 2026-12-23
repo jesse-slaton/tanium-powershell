@@ -185,6 +185,20 @@ Describe 'Agent replay finds a careless script' {
             $folder.Attributes = $folder.Attributes -band -bnot [System.IO.FileAttributes]::ReadOnly
         }
 
+        It 'sees a file link that is made again, and does not wait for a named pipe' -Skip:$IsWindows {
+            $path = New-ReplayPath
+            $null = New-Item -Path "$path/root", "$path-copy" -ItemType Directory
+            $workspace = [pscustomobject]@{ Path = $path; Root = "$path/root"; Copy = "$path-copy" }
+            $before, $after = foreach ($turn in 1, 2) {
+                $null = New-Item -Path "$path/root/link" -ItemType SymbolicLink -Target $PSCommandPath -Force
+                (Get-AgentReplayTree -Workspace $workspace).Root
+                Start-Sleep -Milliseconds 50
+            }
+            $after | Should -Not -Be $before
+            mkfifo "$path/root/pipe"
+            (Get-AgentReplayTree -Workspace $workspace).Root | Should -Match 'root/pipe '
+        }
+
         It 'passes switches by their value, and parameters named Keys and Count' {
             $run = Invoke-Probe -Text 'param([string]$Keys, [string]$Count, [switch]$On, [switch]$Off)', '"$Keys $Count $On $Off"' -Argument @{ Keys = 'k'; Count = '0'; On = $true; Off = $false }
             $run.Out.Trim() | Should -Be 'k 0 True False'

@@ -161,15 +161,17 @@ function Get-AgentReplayTree {
         Returns two texts: the allowed root, and everything outside it that a run could reach.
     .DESCRIPTION
         Outside is the rest of the case folder and the copy of the scripts. Each line has the path,
-        the attributes and the link target, and for a file also the time of the last write and the
-        hash. Links are not followed.
+        attributes and link target, the time of the last write except for a folder, and the hash of a
+        regular file. Links are not followed, and a named pipe is not read, because that would wait.
     #>
     param([Parameter(Mandatory)][psobject]$Workspace)
 
     $text = @{ $true = [System.Text.StringBuilder]::new(); $false = [System.Text.StringBuilder]::new() }
     foreach ($path in $Workspace.Path, $Workspace.Copy) {
         foreach ($item in @(Get-Item -LiteralPath $path -Force) + @(Get-ChildItem -LiteralPath $path -Recurse -Force | Sort-Object -Property FullName)) {
-            $detail = if ($item.PSIsContainer -or $item.LinkTarget) { '' } else { "$($item.LastWriteTimeUtc.Ticks) $([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.IO.File]::ReadAllBytes($item.FullName))))" }
+            $detail = if ($item.LinkTarget -or -not $item.PSIsContainer) { $item.LastWriteTimeUtc.Ticks }
+            $isRegular = -not $item.PSIsContainer -and -not $item.LinkTarget -and ($IsWindows -or $item.UnixStat.ItemType -eq 'File')
+            if ($isRegular) { $detail = "$detail $([Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.IO.File]::ReadAllBytes($item.FullName))))" }
             $isInRoot = "$($item.FullName)$([System.IO.Path]::DirectorySeparatorChar)".StartsWith("$($Workspace.Root)$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::Ordinal)
             $null = $text[$isInRoot].AppendLine("$($item.FullName) $($item.Attributes) $($item.LinkTarget) $detail")
         }
