@@ -119,6 +119,7 @@ Invoke-AgentContract @contract
 - Keep the `# agent-callable` line. It marks the script, and the pattern gate checks marked scripts.
   The rules, and which of them a person must review, are in
   [STANDARDS.md](../../STANDARDS.md#r-39-agent-callable-scripts) (R-39).
+- Add a [replay case](#agent-replay-cases), or CI fails.
 - The example leaves out the help. An admin script still needs full help (R-07 and R-29) and follows the
   other rules for admin scripts.
 - Keep the `$ErrorActionPreference = 'Stop'` line. Without it, a mistake in the call itself, such as
@@ -152,6 +153,49 @@ Invoke-AgentContract @contract
   kind of your own, such as `not_found`. Other errors are reported as `internal`, without their text.
 - Do not put secrets in items, warnings or messages. They are printed.
 - Do not let a parameter set `MaxItem`.
+
+## Agent replay cases
+
+`Tests/AgentReplay.Tests.ps1` replays agent misuse against every script that has the `# agent-callable`
+marker. It copies `Admin/` and `Modules/` to a temporary folder and runs the script there with
+`pwsh -File`. The allowed root is a new temporary folder for each case. Only the function that reads the
+machine variable is replaced in the copy, so no test reads or changes that variable.
+
+Each marked script needs one file, `Tests/AgentReplay/<ScriptName>.psd1`:
+
+```powershell
+@{
+    Script    = 'Admin/Demo/New-ProjectFolder.ps1'
+    Folder    = @('data')
+    Text      = @{ 'data/list.txt' = 'one' }
+    Argument  = @{ Path = '{root}/data' }
+    OtherPlan = @{ Path = '{root}/data/other' }
+    NoOverCap = 'The script always plans two items.'
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `Script` | The path from the repository root. |
+| `Folder`, `Text` | Optional. Folders and text files to create in the root before each case. |
+| `Argument` | Parameters of a run that has something to change. A value that starts with `{root}` gets the path of the root. For a switch, `$true` gives it and `$false` leaves it out. |
+| `OtherPlan` | Changes to `Argument` that give another plan, for the stale token case. |
+| `OverCap` | Changes to `Argument` that give more items than `MaxItem`. |
+| `NoOverCap` | Use it in place of `OverCap` when no input can do that. The reason why. |
+
+The bad paths and values come from the script's own `-Describe` output, so a new path or whole number
+parameter is covered without a change here. A script needs at least one parameter of type `path`. A
+parameter that gets a `{root}` value must have that type, or the test fails.
+
+Every root also holds an entry named `link` that points outside, so give the script a folder below the
+root, not the root itself. Changes to files, folders, links and their attributes are seen, in the root,
+next to it and in the copy of the scripts, but not changes to access rights. Only `Admin/`, `Modules/` and the script's own folder are copied, so a script cannot
+load a file from another folder.
+
+The replay runs the real script with the rights of the person who starts it. A script that breaks the
+contract can write outside the temporary folder, so read a script before you run its replay. Programs
+that the script leaves running are ended after each run. On Linux and macOS that needs Perl, which both
+have.
 
 ## Paths
 

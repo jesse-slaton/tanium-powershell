@@ -99,7 +99,7 @@
     deliberately keeps #Requires -Version 5.1 where that one declares 7.0 (see STANDARDS.md,
     Pattern gate); the two otherwise differ only in this note and cosmetic edits (parameter
     names, comment wording, formatting), with the per-repo settings in .pattern-gate.toml.
-    Version 1.1.0 adds the agent-* rules, copied from commit 7769c26 there (#228). The rule
+    Version 1.1.0 adds the agent-* rules, copied from commit 8232c12 there (#228). The rule
     shouldprocess-rethrow of that version is not here.
 #>
 [CmdletBinding()]
@@ -579,6 +579,21 @@ function Get-SuppressionFinding {
     }
 }
 
+function Get-AgentMarkerLine {
+    <#
+    .SYNOPSIS
+        Returns the line numbers of the "# agent-callable" comments that are alone on their line.
+    #>
+    param([System.Management.Automation.Language.Token[]]$Token)
+
+    $codeLine = @($Token | Where-Object { $_.Kind.ToString() -notin 'Comment', 'NewLine', 'EndOfInput' } | ForEach-Object { $_.Extent.StartLineNumber })
+    foreach ($item in $Token) {
+        if ($item.Kind.ToString() -eq 'Comment' -and $item.Text -match $script:AgentMarker -and $codeLine -notcontains $item.Extent.StartLineNumber) {
+            $item.Extent.StartLineNumber
+        }
+    }
+}
+
 function Get-AgentFinding {
     <#
     .SYNOPSIS
@@ -644,10 +659,7 @@ function Get-AgentFinding {
     }
 
     $command = @($Ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
-    $codeLine = @($Token | Where-Object { $_.Kind.ToString() -notin 'Comment', 'NewLine', 'EndOfInput' } | ForEach-Object { $_.Extent.StartLineNumber })
-    $marker = @($Token | Where-Object {
-            $_.Kind.ToString() -eq 'Comment' -and $_.Text -match $script:AgentMarker -and $codeLine -notcontains $_.Extent.StartLineNumber
-        })
+    $marker = @(Get-AgentMarkerLine -Token $Token)
     if ($marker.Count -eq 0) {
         foreach ($node in $command) {
             if ((& $getDetail $node).Name -eq 'Invoke-AgentContract') {
@@ -656,7 +668,7 @@ function Get-AgentFinding {
         }
         return
     }
-    $markerLine = $marker[0].Extent.StartLineNumber
+    $markerLine = $marker[0]
 
     $required = if ($Ast.ScriptRequirements) { $Ast.ScriptRequirements.RequiredPSVersion } else { $null }
     if ($required -ne [version]'7.4') {

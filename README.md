@@ -101,8 +101,8 @@ Invoke-Pester -Configuration $config
 
 Each file in `Tests/Unit` is a stub for one script. A stub finds its script by exact file name
 and checks it with the PowerShell parser. It never runs the script, so the suite does not change
-the machine it runs on. The exception is `AgentContract.Tests.ps1`, which runs a sample script in
-temporary folders. A stub whose script is missing or ambiguous fails with a message that
+the machine it runs on. The exceptions are `AgentContract.Tests.ps1` and `../AgentReplay.Tests.ps1`,
+which run sample scripts in temporary folders. A stub whose script is missing or ambiguous fails with a message that
 names the script. The shared helpers are in `Tests/TestHelpers.psm1`.
 
 ## Git hooks
